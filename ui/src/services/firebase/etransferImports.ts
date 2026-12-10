@@ -321,39 +321,90 @@ export async function importEtransferEmails(
     }
 
     let autoSettled = 0;
+    if (!autoSettleExactAmounts) {
+      return { found: allFound.length, created: toCreate.length, autoSettled, ignored };
+    }
+
+    // Only confidently matched imports (sender email, or an admin-confirmed
+    // mapping) may be applied without review; name-only guesses never are.
+    const isConfidentMatch = (imp: EtransferImport) => !!imp.matchedPlayerId
+      && (!!imp.senderEmail || imp.matchSource === 'mapping')
+      && toCents(imp.amount) > 0;
+
+    // Applies the given imports as one batch only if together they exactly
+    // cover the player's whole debt, re-checked against a fresh preview.
+    const settleIfExact = async (
+      playerId: string,
+      imports: EtransferImport[],
+      applicationMethod: EtransferApplicationMethod
+    ): Promise<boolean> => {
+      const preview = await previewEtransferApprovalBatch(imports.map((imp) => ({
+        importId: imp.id,
+        playerId,
+        amount: imp.amount,
+        rememberMapping: false,
+      })));
+      const totalCents = imports.reduce((sum, imp) => sum + toCents(imp.amount), 0);
+      const startingOwedCents = toCents(preview.startingOwed[playerId] ?? 0);
+      const settledCents = preview.settlements
+        .filter((settlement) => settlement.playerId === playerId)
+        .reduce((sum, settlement) => sum + toCents(settlement.cost), 0);
+      const stillExact = startingOwedCents > 0
+        && totalCents === startingOwedCents
+        && settledCents === startingOwedCents
+        && !preview.blockingSessions.some((session) => session.playerId === playerId);
+      if (!stillExact) return false;
+      await applyEtransferApprovalBatch(preview, { applicationMethod });
+      return true;
+    };
+
     const playerById = new Map(players.map((player) => [player.id, player]));
+    const settledImportIds = new Set<string>();
     for (const etransferImport of newImports) {
-      if (!autoSettleExactAmounts) continue;
       const matchedPlayer = etransferImport.matchedPlayerId
         ? playerById.get(etransferImport.matchedPlayerId)
         : null;
       if (
         !matchedPlayer
-        || (!etransferImport.senderEmail && etransferImport.matchSource !== 'mapping')
-        || toCents(etransferImport.amount) <= 0
+        || !isConfidentMatch(etransferImport)
         || toCents(etransferImport.amount) !== toCents(matchedPlayer.owed ?? 0)
       ) {
         continue;
       }
+      if (await settleIfExact(matchedPlayer.id, [etransferImport], 'auto-exact-owed')) {
+        settledImportIds.add(etransferImport.id);
+        autoSettled += 1;
+      }
+    }
 
-      const preview = await previewEtransferApprovalBatch([{
-        importId: etransferImport.id,
-        playerId: matchedPlayer.id,
-        amount: etransferImport.amount,
-        rememberMapping: false,
-      }]);
-      const startingOwedCents = toCents(preview.startingOwed[matchedPlayer.id] ?? 0);
-      const settledCents = preview.settlements
-        .filter((settlement) => settlement.playerId === matchedPlayer.id)
-        .reduce((sum, settlement) => sum + toCents(settlement.cost), 0);
-      const stillExact = startingOwedCents > 0
-        && toCents(etransferImport.amount) === startingOwedCents
-        && settledCents === startingOwedCents
-        && !preview.blockingSessions.some((session) => session.playerId === matchedPlayer.id);
-      if (!stillExact) continue;
-
-      await applyEtransferApprovalBatch(preview, { applicationMethod: 'auto-exact-owed' });
-      autoSettled += 1;
+    // A player may pay one debt in several transfers. When every pending
+    // transfer from that player is confidently matched and together they
+    // exactly equal what they owe, settle them as one batch. Any mismatch is
+    // left pending for a human to review.
+    const playersWithNewPending = new Set(
+      newImports
+        .filter((imp) => !settledImportIds.has(imp.id) && imp.matchedPlayerId)
+        .map((imp) => imp.matchedPlayerId as string)
+    );
+    if (playersWithNewPending.size > 0) {
+      const [pendingImports, freshPlayers] = await Promise.all([
+        fetchPendingEtransferImports(),
+        fetchPlayersForMatching(),
+      ]);
+      const freshPlayerById = new Map(freshPlayers.map((player) => [player.id, player]));
+      const newImportIds = new Set(newImports.map((imp) => imp.id));
+      for (const playerId of playersWithNewPending) {
+        const player = freshPlayerById.get(playerId);
+        const playerPending = pendingImports
+          .filter((imp) => imp.matchedPlayerId === playerId)
+          .sort((a, b) => (toJSDate(a.emailDate)?.getTime() ?? 0) - (toJSDate(b.emailDate)?.getTime() ?? 0));
+        if (!player || playerPending.length < 2 || !playerPending.every(isConfidentMatch)) continue;
+        const totalCents = playerPending.reduce((sum, imp) => sum + toCents(imp.amount), 0);
+        if (totalCents !== toCents(player.owed ?? 0)) continue;
+        if (await settleIfExact(playerId, playerPending, 'auto-sum-owed')) {
+          autoSettled += playerPending.filter((imp) => newImportIds.has(imp.id)).length;
+        }
+      }
     }
 
     return { found: allFound.length, created: toCreate.length, autoSettled, ignored };

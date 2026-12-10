@@ -66,6 +66,9 @@ const statusBadge = (status: EtransferImport['status']) => {
   }
 };
 
+const isAutoApplied = (imp: EtransferImport) =>
+  imp.applicationMethod === 'auto-exact-owed' || imp.applicationMethod === 'auto-sum-owed';
+
 export default function EtransfersPage() {
   const isAdmin = useAppSelector(selectIsClubAdmin);
   const clubId = useAppSelector(selectCurrentClubId);
@@ -604,11 +607,11 @@ export default function EtransfersPage() {
     [history]
   );
   const autoSettledHistory = useMemo(
-    () => sortedHistory.filter((imp) => imp.applicationMethod === 'auto-exact-owed'),
+    () => sortedHistory.filter((imp) => isAutoApplied(imp)),
     [sortedHistory]
   );
   const manualHistory = useMemo(
-    () => sortedHistory.filter((imp) => imp.applicationMethod !== 'auto-exact-owed'),
+    () => sortedHistory.filter((imp) => !isAutoApplied(imp)),
     [sortedHistory]
   );
 
@@ -773,8 +776,10 @@ export default function EtransfersPage() {
                     <Popover.Body>
                       When enabled, a new payment is applied automatically only when the payer is
                       confidently matched and the amount exactly covers all of that player's
-                      reconciled unpaid sessions. Otherwise it stays pending for review. Turn this
-                      off to send every new payment to review.
+                      reconciled unpaid sessions. If a player paid in several transfers, all of
+                      their pending payments are settled together when their sum exactly covers
+                      those sessions. Otherwise they stay pending for review. Turn this off to send
+                      every new payment to review.
                     </Popover.Body>
                   </Popover>
                 )}

@@ -337,7 +337,7 @@ export interface BalanceLedgerEntry {
 // ─── Gmail e-Transfer autodeposit import ────────────────────────────────────────
 
 export type EtransferImportStatus = 'pending' | 'applied' | 'rejected' | 'undone';
-export type EtransferApplicationMethod = 'manual' | 'auto-exact-owed';
+export type EtransferApplicationMethod = 'manual' | 'auto-exact-owed' | 'auto-sum-owed';
 
 // clubs/{clubId}/etransferImports/{id} — one Interac autodeposit notification email
 // found in Gmail, its parsed details, and (once reviewed) what was done about it.
