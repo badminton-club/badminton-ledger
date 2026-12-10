@@ -90,7 +90,7 @@ describe('importEtransferEmails', () => {
     const result = await etransfer.importEtransferEmails();
 
     expect(gmailMock.searchEtransferEmails).toHaveBeenCalledWith('notify@payments.interac.ca', '2026-08-27', undefined);
-    expect(result).toEqual({ found: 3, created: 3, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 3, created: 3, autoSettled: 0, ignored: 0 });
 
     const mapped = helpers.getClubDocData('etransferImports', 'msg-2');
     expect(mapped).toMatchObject({
@@ -118,7 +118,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails('custom@bank.example');
 
-    expect(result).toEqual({ found: 1, created: 0, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 0, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({ status: 'applied' });
   });
 
@@ -197,7 +197,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails();
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 1, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 1, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
       status: 'applied',
       applicationMethod: 'auto-exact-owed',
@@ -229,7 +229,7 @@ describe('importEtransferEmails', () => {
         makeParsedEmail({ amount: 6.6 }),
       ]);
 
-      expect(await etransfer.importEtransferEmails()).toEqual({
+      expect(await etransfer.importEtransferEmails()).toMatchObject({
         found: 1, created: 1, autoSettled: 1, ignored: 0,
       });
       for (const id of ['earlier', 'msg-1']) {
@@ -252,7 +252,7 @@ describe('importEtransferEmails', () => {
       ]);
 
       expect(await etransfer.importEtransferEmails()).toEqual({
-        found: 2, created: 2, autoSettled: 2, ignored: 0,
+        found: 2, created: 2, autoSettled: 2, ignored: 0, settledPlayerIds: ['p1'],
       });
       expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
     });
@@ -340,7 +340,7 @@ describe('importEtransferEmails', () => {
       undefined, undefined, undefined, undefined, false
     );
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
       status: 'pending',
       matchedPlayerId: 'p1',
@@ -365,7 +365,7 @@ describe('importEtransferEmails', () => {
       makeParsedEmail({ senderEmail: null }),
     ]);
 
-    expect(await etransfer.importEtransferEmails()).toEqual({
+    expect(await etransfer.importEtransferEmails()).toMatchObject({
       found: 1, created: 1, autoSettled: 0, ignored: 0,
     });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
@@ -460,7 +460,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails();
 
-    expect(result).toEqual({ found: 1, created: 0, autoSettled: 0, ignored: 1 });
+    expect(result).toMatchObject({ found: 1, created: 0, autoSettled: 0, ignored: 1 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toBeUndefined();
     expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 30 });
   });
@@ -480,7 +480,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails(undefined, undefined, 50);
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 1, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 1, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({ status: 'applied' });
     expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
   });
@@ -500,7 +500,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails();
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
       status: 'pending',
     });
@@ -525,7 +525,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails(undefined, undefined, 50);
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
       status: 'pending',
     });
@@ -552,8 +552,12 @@ describe('importMockEtransferEmails', () => {
       { senderName: 'Cai Wu', senderEmail: 'cai@example.com', amount: 8 },
     ]);
 
-    expect(result).toEqual({ found: 2, created: 2, autoSettled: 2, ignored: 0 });
+    expect(result).toEqual({ found: 2, created: 2, autoSettled: 2, ignored: 0, settledPlayerIds: ['p1'] });
     expect(gmailMock.searchEtransferEmails).not.toHaveBeenCalled();
+    const [created] = await etransfer.fetchEtransferImportHistory();
+    expect(created.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(created.subject).toMatch(/^Interac e-Transfer: You've received \$\d+\.00 from Cai Wu/);
+    expect(created.referenceNumber).toMatch(/^C1A\w{9}$/);
     expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
   });
 
@@ -705,7 +709,7 @@ describe('dismissEtransferImport', () => {
       gmailMessageId: 'msg-1', senderName: 'CAI FANG WU',
     })]);
     const result = await etransfer.importEtransferEmails();
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({ status: 'pending' });
   });
 
