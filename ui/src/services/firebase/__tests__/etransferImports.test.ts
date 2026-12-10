@@ -90,7 +90,7 @@ describe('importEtransferEmails', () => {
     const result = await etransfer.importEtransferEmails();
 
     expect(gmailMock.searchEtransferEmails).toHaveBeenCalledWith('notify@payments.interac.ca', '2026-08-27', undefined);
-    expect(result).toEqual({ found: 3, created: 3, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 3, created: 3, autoSettled: 0, ignored: 0 });
 
     const mapped = helpers.getClubDocData('etransferImports', 'msg-2');
     expect(mapped).toMatchObject({
@@ -118,7 +118,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails('custom@bank.example');
 
-    expect(result).toEqual({ found: 1, created: 0, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 0, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({ status: 'applied' });
   });
 
@@ -197,13 +197,94 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails();
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 1, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 1, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
       status: 'applied',
       applicationMethod: 'auto-exact-owed',
       autoSettledSessionIds: ['oldest', 'newest'],
     });
     expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
+  });
+
+  describe('settling a debt paid in several transfers', () => {
+    function seedUnpaid(cost: number) {
+      helpers.seedClubDoc('sessions', 'unpaid', {
+        date: helpers.ts('2026-08-01'),
+        players: [{
+          id: 'p1', percentage: 100, cost, paid: false, paidVia: null,
+          comped: false, highlighted: false,
+        }],
+      });
+    }
+
+    it('settles all pending transfers together when their sum equals the debt', async () => {
+      seedPlayer('p1', { balance: 0, owed: 13.19 });
+      seedUnpaid(13.19);
+      helpers.seedClubDoc('etransferImports', 'earlier', {
+        senderName: 'CAI FANG WU', senderEmail: 'caifang1966@gmail.com', amount: 6.59,
+        status: 'pending', matchedPlayerId: 'p1', matchSource: 'name-lookup',
+        emailDate: helpers.ts('2026-08-20'),
+      });
+      jest.mocked(gmailMock.searchEtransferEmails).mockResolvedValue([
+        makeParsedEmail({ amount: 6.6 }),
+      ]);
+
+      expect(await etransfer.importEtransferEmails()).toMatchObject({
+        found: 1, created: 1, autoSettled: 1, ignored: 0,
+      });
+      for (const id of ['earlier', 'msg-1']) {
+        expect(helpers.getClubDocData('etransferImports', id)).toMatchObject({
+          status: 'applied', applicationMethod: 'auto-sum-owed',
+        });
+      }
+      expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
+      expect(helpers.getClubDocData('sessions', 'unpaid')?.players).toEqual([
+        expect.objectContaining({ paid: true, paidVia: 'balance' }),
+      ]);
+    });
+
+    it('settles several new transfers from one scan when they sum to the debt', async () => {
+      seedPlayer('p1', { balance: 0, owed: 20 });
+      seedUnpaid(20);
+      jest.mocked(gmailMock.searchEtransferEmails).mockResolvedValue([
+        makeParsedEmail({ amount: 12 }),
+        makeParsedEmail({ gmailMessageId: 'msg-2', amount: 8, emailDate: new Date('2026-08-27T10:00:00Z') }),
+      ]);
+
+      expect(await etransfer.importEtransferEmails()).toEqual({
+        found: 2, created: 2, autoSettled: 2, ignored: 0, settledPlayerIds: ['p1'],
+      });
+      expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
+    });
+
+    it('leaves the transfers pending when their sum does not match the debt', async () => {
+      seedPlayer('p1', { balance: 0, owed: 20 });
+      seedUnpaid(20);
+      jest.mocked(gmailMock.searchEtransferEmails).mockResolvedValue([
+        makeParsedEmail({ amount: 12 }),
+        makeParsedEmail({ gmailMessageId: 'msg-2', amount: 7 }),
+      ]);
+
+      expect(await etransfer.importEtransferEmails()).toMatchObject({ autoSettled: 0 });
+      expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({ status: 'pending' });
+      expect(helpers.getClubDocData('etransferImports', 'msg-2')).toMatchObject({ status: 'pending' });
+      expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 20 });
+    });
+
+    it('does not auto-settle when any transfer in the sum is only a name match', async () => {
+      seedPlayer('p1', { balance: 0, owed: 20 });
+      seedUnpaid(20);
+      jest.mocked(gmailMock.searchEtransferEmails).mockResolvedValue([
+        makeParsedEmail({ amount: 12 }),
+        makeParsedEmail({ gmailMessageId: 'msg-2', amount: 8, senderEmail: null }),
+      ]);
+
+      expect(await etransfer.importEtransferEmails()).toMatchObject({ autoSettled: 0 });
+      expect(helpers.getClubDocData('etransferImports', 'msg-2')).toMatchObject({
+        status: 'pending', matchedPlayerId: 'p1',
+      });
+      expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ owed: 20 });
+    });
   });
 
   it('keeps an exact matched transfer pending when automatic settlement is disabled', async () => {
@@ -223,7 +304,7 @@ describe('importEtransferEmails', () => {
       undefined, undefined, undefined, undefined, false
     );
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
       status: 'pending',
       matchedPlayerId: 'p1',
@@ -248,7 +329,7 @@ describe('importEtransferEmails', () => {
       makeParsedEmail({ senderEmail: null }),
     ]);
 
-    expect(await etransfer.importEtransferEmails()).toEqual({
+    expect(await etransfer.importEtransferEmails()).toMatchObject({
       found: 1, created: 1, autoSettled: 0, ignored: 0,
     });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
@@ -343,7 +424,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails();
 
-    expect(result).toEqual({ found: 1, created: 0, autoSettled: 0, ignored: 1 });
+    expect(result).toMatchObject({ found: 1, created: 0, autoSettled: 0, ignored: 1 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toBeUndefined();
     expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 30 });
   });
@@ -363,7 +444,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails(undefined, undefined, 50);
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 1, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 1, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({ status: 'applied' });
     expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
   });
@@ -383,7 +464,7 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails();
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
       status: 'pending',
     });
@@ -408,13 +489,50 @@ describe('importEtransferEmails', () => {
 
     const result = await etransfer.importEtransferEmails(undefined, undefined, 50);
 
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
       status: 'pending',
     });
     expect(helpers.getClubDocData('sessions', 'only-session')?.players).toEqual([
       expect.objectContaining({ paid: false, paidVia: null }),
     ]);
+  });
+});
+
+describe('importMockEtransferEmails', () => {
+  const originalProjectId = process.env.REACT_APP_FIREBASE_PROJECT_ID;
+  afterEach(() => { process.env.REACT_APP_FIREBASE_PROJECT_ID = originalProjectId; });
+
+  it('runs mock transfers through the real pipeline, auto-settling a debt paid in parts', async () => {
+    process.env.REACT_APP_FIREBASE_PROJECT_ID = 'badminton-ledger';
+    seedPlayer('p1', { balance: 0, owed: 20 });
+    helpers.seedClubDoc('sessions', 'unpaid', {
+      date: helpers.ts('2026-08-01'),
+      players: [{ id: 'p1', percentage: 100, cost: 20, paid: false, paidVia: null, comped: false, highlighted: false }],
+    });
+
+    const result = await etransfer.importMockEtransferEmails([
+      { senderName: 'Cai Wu', senderEmail: 'cai@example.com', amount: 12 },
+      { senderName: 'Cai Wu', senderEmail: 'cai@example.com', amount: 8 },
+    ]);
+
+    expect(result).toEqual({ found: 2, created: 2, autoSettled: 2, ignored: 0, settledPlayerIds: ['p1'] });
+    expect(gmailMock.searchEtransferEmails).not.toHaveBeenCalled();
+    const [created] = await etransfer.fetchEtransferImportHistory();
+    expect(created.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(created.subject).toMatch(/^Interac e-Transfer: You've received \$\d+\.00 from Cai Wu/);
+    expect(created.referenceNumber).toMatch(/^C1A\w{9}$/);
+    expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
+  });
+
+  it('refuses to run outside the development Firebase project', async () => {
+    process.env.REACT_APP_FIREBASE_PROJECT_ID = 'badminton-ledger-prod';
+    seedPlayer('p1');
+
+    await expect(etransfer.importMockEtransferEmails([
+      { senderName: 'Cai Wu', amount: 5 },
+    ])).rejects.toThrow('only available in development');
+    expect(await etransfer.fetchPendingEtransferImports()).toEqual([]);
   });
 });
 
@@ -555,7 +673,7 @@ describe('dismissEtransferImport', () => {
       gmailMessageId: 'msg-1', senderName: 'CAI FANG WU',
     })]);
     const result = await etransfer.importEtransferEmails();
-    expect(result).toEqual({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
+    expect(result).toMatchObject({ found: 1, created: 1, autoSettled: 0, ignored: 0 });
     expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({ status: 'pending' });
   });
 

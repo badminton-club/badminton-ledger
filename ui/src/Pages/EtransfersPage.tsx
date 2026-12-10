@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Container, Card, Button, Table, Spinner, Alert, Form, Modal, Badge, OverlayTrigger, Popover } from 'react-bootstrap';
+import {
+  Container, Card, Button, Table, Spinner, Alert, Form, Modal, Badge, OverlayTrigger, Popover, Toast, ToastContainer,
+} from 'react-bootstrap';
 import { format } from 'date-fns';
 import { Link } from 'react-router-dom';
 import {
@@ -25,16 +27,42 @@ import {
   ETRANSFER_SEARCH_WINDOW_PRESETS,
   resolveEtransferSearchAfterDate,
   type EtransferBatchPreview,
+  type EtransferImportResult,
 } from '../services/firebase';
 import { toJSDate } from '../services/firebase/utils';
 import {
   getGmailConnectionStatus, startGmailConnection, disconnectGmail, GmailConnectionRequiredError,
 } from '../services/firebase/gmail';
 import { auth } from '../services/firebase/client';
+import DevMockEtransferPanel from '../components/DevMockEtransferPanel';
 import { useAppSelector } from '../hooks';
 import { selectAllPlayers } from '../features/players/playersSlice';
 import { selectIsClubAdmin, selectCurrentClubId } from '../features/club/clubSlice';
 import type { EtransferImport, EtransferSenderMapping } from '../types';
+
+function describeImportResult(
+  { found, created, autoSettled, ignored }: EtransferImportResult,
+  ignoreAboveAmount: number,
+  noun = 'email(s)'
+): string {
+  const pendingCreated = created - autoSettled;
+  const alreadyReviewed = found - ignored - created;
+  const ignoredNote = ignored > 0
+    ? ` ${ignored} ignored (over $${ignoreAboveAmount.toFixed(2)}).`
+    : '';
+  if (found === 0) return 'No new autodeposit emails found.';
+  if (created > 0) {
+    return autoSettled > 0
+      ? `Found ${found} ${noun} — ${created} new; ${autoSettled} exact payment`
+        + `${autoSettled === 1 ? '' : 's'} automatically settled`
+        + `${pendingCreated > 0 ? ` and ${pendingCreated} added below for review` : ''}.`
+        + ignoredNote
+      : `Found ${found} ${noun} — ${created} new, added below for review.${ignoredNote}`;
+  }
+  return alreadyReviewed > 0
+    ? `Found ${found} ${noun} — all already reviewed.${ignoredNote}`
+    : `Found ${found} ${noun} — all ignored (over $${ignoreAboveAmount.toFixed(2)}).`;
+}
 
 const money = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
 
@@ -66,6 +94,9 @@ const statusBadge = (status: EtransferImport['status']) => {
   }
 };
 
+const isAutoApplied = (imp: EtransferImport) =>
+  imp.applicationMethod === 'auto-exact-owed' || imp.applicationMethod === 'auto-sum-owed';
+
 export default function EtransfersPage() {
   const isAdmin = useAppSelector(selectIsClubAdmin);
   const clubId = useAppSelector(selectCurrentClubId);
@@ -86,6 +117,7 @@ export default function EtransfersPage() {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [searchMessage, setSearchMessage] = useState('');
+  const [importToast, setImportToast] = useState<{ title: string; body: string } | null>(null);
   const [uid, setUid] = useState(auth.currentUser?.uid);
   const [gmailConnected, setGmailConnected] = useState<boolean | null>(null);
   const [gmailEmailAddress, setGmailEmailAddress] = useState('');
@@ -386,7 +418,7 @@ export default function EtransfersPage() {
     setSearchError('');
     setSearchMessage('');
     try {
-      const { found, created, autoSettled, ignored } = await importEtransferEmails(
+      const result = await importEtransferEmails(
         senderAddresses,
         searchAfterDate,
         ignoreAboveAmount,
@@ -394,25 +426,9 @@ export default function EtransfersPage() {
         autoSettleExactAmounts
       );
       if (!isCurrentConnection(generation)) return;
-      const pendingCreated = created - autoSettled;
-      const alreadyReviewed = found - ignored - created;
-      const ignoredNote = ignored > 0
-        ? ` ${ignored} ignored (over $${ignoreAboveAmount.toFixed(2)}).`
-        : '';
-      setSearchMessage(
-        found === 0
-          ? 'No new autodeposit emails found.'
-          : created > 0
-            ? autoSettled > 0
-              ? `Found ${found} email(s) — ${created} new; ${autoSettled} exact payment`
-                + `${autoSettled === 1 ? '' : 's'} automatically settled`
-                + `${pendingCreated > 0 ? ` and ${pendingCreated} added below for review` : ''}.`
-                + ignoredNote
-              : `Found ${found} email(s) — ${created} new, added below for review.${ignoredNote}`
-            : alreadyReviewed > 0
-              ? `Found ${found} email(s) — all already reviewed.${ignoredNote}`
-              : `Found ${found} email(s) — all ignored (over $${ignoreAboveAmount.toFixed(2)}).`
-      );
+      const message = describeImportResult(result, ignoreAboveAmount);
+      setSearchMessage(message);
+      showImportToast(result);
       await load();
     } catch (err) {
       if (!isCurrentConnection(generation)) return;
@@ -427,6 +443,19 @@ export default function EtransfersPage() {
     } finally {
       if (isCurrentConnection(generation)) setSearching(false);
     }
+  };
+
+  // A pop-up for the outcome that matters most: debts paid off without review.
+  const showImportToast = (result: EtransferImportResult) => {
+    if (result.autoSettled === 0) return;
+    const names = result.settledPlayerIds.map((id) => {
+      const player = players.find((p) => p.id === id);
+      return player ? formatPlayerName(player) : 'Unknown player';
+    });
+    setImportToast({
+      title: `Auto-settled ${result.autoSettled} payment${result.autoSettled === 1 ? '' : 's'}`,
+      body: `Paid off: ${names.join(', ')}.`,
+    });
   };
 
   const updateRowEdit = (id: string, patch: Partial<RowEdit>) => {
@@ -604,11 +633,11 @@ export default function EtransfersPage() {
     [history]
   );
   const autoSettledHistory = useMemo(
-    () => sortedHistory.filter((imp) => imp.applicationMethod === 'auto-exact-owed'),
+    () => sortedHistory.filter((imp) => isAutoApplied(imp)),
     [sortedHistory]
   );
   const manualHistory = useMemo(
-    () => sortedHistory.filter((imp) => imp.applicationMethod !== 'auto-exact-owed'),
+    () => sortedHistory.filter((imp) => !isAutoApplied(imp)),
     [sortedHistory]
   );
 
@@ -688,6 +717,20 @@ export default function EtransfersPage() {
 
   return (
     <Container className="py-4">
+      <ToastContainer position="top-end" className="p-3 position-fixed" style={{ zIndex: 1080 }}>
+        <Toast
+          show={!!importToast}
+          onClose={() => setImportToast(null)}
+          bg="success"
+          delay={10000}
+          autohide
+        >
+          <Toast.Header>
+            <strong className="me-auto">{importToast?.title}</strong>
+          </Toast.Header>
+          <Toast.Body className="text-white">{importToast?.body}</Toast.Body>
+        </Toast>
+      </ToastContainer>
       <h2>e-Transfer Import</h2>
       <p className="text-muted">
         Search Gmail for Interac e-Transfer notifications, review suggested player matches, and
@@ -773,8 +816,10 @@ export default function EtransfersPage() {
                     <Popover.Body>
                       When enabled, a new payment is applied automatically only when the payer is
                       confidently matched and the amount exactly covers all of that player's
-                      reconciled unpaid sessions. Otherwise it stays pending for review. Turn this
-                      off to send every new payment to review.
+                      reconciled unpaid sessions. If a player paid in several transfers, all of
+                      their pending payments are settled together when their sum exactly covers
+                      those sessions. Otherwise they stay pending for review. Turn this off to send
+                      every new payment to review.
                     </Popover.Body>
                   </Popover>
                 )}
@@ -861,6 +906,20 @@ export default function EtransfersPage() {
           </Card.Body>
         )}
       </Card>
+
+      <DevMockEtransferPanel
+        players={players}
+        ignoreAboveAmount={ignoreAboveAmount}
+        autoSettleExactAmounts={autoSettleExactAmounts}
+        onImported={async (result, note) => {
+          setSearchError('');
+          const message = describeImportResult(result, ignoreAboveAmount ?? 0, 'mock e-Transfer(s)')
+            + (note ? ` ${note}` : '');
+          setSearchMessage(message);
+          showImportToast(result);
+          await load();
+        }}
+      />
 
       {loadError && <Alert variant="danger">{loadError}</Alert>}
       {batchMessage && <Alert variant="success">{batchMessage}</Alert>}
