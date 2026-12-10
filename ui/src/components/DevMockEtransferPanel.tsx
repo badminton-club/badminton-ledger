@@ -7,6 +7,7 @@ import {
   type EtransferImportResult,
 } from '../services/firebase';
 import { isDevToolsEnabled } from '../utils/devTools';
+import { getAmountDue } from '../utils/amountDue';
 import type { Player } from '../types';
 
 interface Props {
@@ -40,7 +41,7 @@ export default function DevMockEtransferPanel({
       playerId,
       senderName: player ? formatPlayerName(player) : prev.senderName,
       senderEmail: player ? player.email ?? '' : prev.senderEmail,
-      amount: player && (player.owed ?? 0) > 0 ? (player.owed ?? 0).toFixed(2) : prev.amount,
+      amount: player && getAmountDue(player) > 0 ? getAmountDue(player).toFixed(2) : prev.amount,
     }));
   };
 

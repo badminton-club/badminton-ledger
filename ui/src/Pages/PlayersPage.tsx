@@ -32,6 +32,7 @@ import type { NewPlayerInput, PaidVia, Player, Session } from '../types';
 import type { RootState } from '../store';
 import { compareLedgerEntriesNewestFirst } from '../utils/ledgerSort';
 import { isSessionPlayerUnpaid } from '../utils/sessionPayment';
+import { getAmountDue } from '../utils/amountDue';
 
 interface BalanceAdjustment {
   amount: string;
@@ -56,7 +57,7 @@ interface LedgerEntry {
   voidedNote?:   string;
 }
 
-type PlayerSort = 'name' | 'owed' | 'overdrawn';
+type PlayerSort = 'name' | 'due' | 'credit';
 
 const INIT_BALANCE: BalanceAdjustment = { amount: '', reason: '', type: 'credit', includeInPayout: true };
 
@@ -75,23 +76,26 @@ function comparePlayerNames(a: Player, b: Player): number {
 }
 
 function comparePlayers(a: Player, b: Player, sort: PlayerSort): number {
-  if (sort === 'owed') {
-    const aOwed = a.owed ?? 0;
-    const bOwed = b.owed ?? 0;
-    if ((aOwed > 0) !== (bOwed > 0)) return aOwed > 0 ? -1 : 1;
-    if (aOwed > 0 && aOwed !== bOwed) return bOwed - aOwed;
-    if ((a.balance < 0) !== (b.balance < 0)) return a.balance < 0 ? -1 : 1;
-  }
-
-  if (sort === 'overdrawn') {
-    if ((a.balance < 0) !== (b.balance < 0)) return a.balance < 0 ? -1 : 1;
-    if (a.balance < 0 && a.balance !== b.balance) return a.balance - b.balance;
-    const aOwed = a.owed ?? 0;
-    const bOwed = b.owed ?? 0;
-    if ((aOwed > 0) !== (bOwed > 0)) return aOwed > 0 ? -1 : 1;
+  if (sort === 'due' || sort === 'credit') {
+    const sign = sort === 'due' ? 1 : -1;
+    const aDue = getAmountDue(a) * sign;
+    const bDue = getAmountDue(b) * sign;
+    if ((aDue > 0) !== (bDue > 0)) return aDue > 0 ? -1 : 1;
+    if (aDue > 0 && aDue !== bDue) return bDue - aDue;
   }
 
   return comparePlayerNames(a, b);
+}
+
+function AmountDueBadge({ player }: { player: Player }) {
+  const due = getAmountDue(player);
+  if (due > 0) {
+    return <Badge bg="danger" style={{ fontSize: 10 }}>${due.toFixed(2)} due</Badge>;
+  }
+  if (due < 0) {
+    return <Badge bg="primary" pill style={{ fontSize: 10 }}>${Math.abs(due).toFixed(2)} credit</Badge>;
+  }
+  return null;
 }
 
 export default function PlayersPage() {
@@ -107,6 +111,7 @@ export default function PlayersPage() {
     searchParams.get('playerId') ? selectPlayerById(s, searchParams.get('playerId')!) : null
 );
   const selectedPlayerId = searchParams.get('playerId');
+  const selectedAmountDue = selectedPlayer ? getAmountDue(selectedPlayer) : 0;
 
   const [searchTerm,         setSearchTerm]         = useState('');
   const [playerSort,         setPlayerSort]         = useState<PlayerSort>('name');
@@ -510,8 +515,8 @@ export default function PlayersPage() {
                     onChange={e => setPlayerSort(e.target.value as PlayerSort)}
                   >
                     <option value="name">Name</option>
-                    <option value="owed">Owed first</option>
-                    <option value="overdrawn">Overdrawn first</option>
+                    <option value="due">Most due first</option>
+                    <option value="credit">Most credit first</option>
                   </Form.Select>
                 </Col>
               </Row>
@@ -537,21 +542,7 @@ export default function PlayersPage() {
                   >
                     <span>{formatPlayerName(player)}</span>
                     <span className="d-flex flex-column align-items-end gap-1">
-                      {(player.balance ?? 0) > 0 && (
-                        <Badge bg="primary" pill style={{ fontSize: 10 }}>
-                          ${player.balance.toFixed(2)}
-                        </Badge>
-                      )}
-                      {player.balance < 0 && (
-                        <Badge bg="warning" text="dark" style={{ fontSize: 10 }}>
-                          Overdrawn ${Math.abs(player.balance).toFixed(2)}
-                        </Badge>
-                      )}
-                      {(player.owed ?? 0) > 0 && (
-                        <Badge bg="danger" style={{ fontSize: 10 }}>
-                          ${(player.owed ?? 0).toFixed(2)} owed
-                        </Badge>
-                      )}
+                      <AmountDueBadge player={player} />
                     </span>
                   </ListGroup.Item>
                 ))}
@@ -584,21 +575,7 @@ export default function PlayersPage() {
                   >
                     <span>{formatPlayerName(player)} <Badge bg="secondary" style={{ fontSize: 9 }}>Guest</Badge></span>
                     <span className="d-flex flex-column align-items-end gap-1">
-                      {(player.balance ?? 0) > 0 && (
-                        <Badge bg="primary" pill style={{ fontSize: 10 }}>
-                          ${player.balance.toFixed(2)}
-                        </Badge>
-                      )}
-                      {player.balance < 0 && (
-                        <Badge bg="warning" text="dark" style={{ fontSize: 10 }}>
-                          Overdrawn ${Math.abs(player.balance).toFixed(2)}
-                        </Badge>
-                      )}
-                      {(player.owed ?? 0) > 0 && (
-                        <Badge bg="danger" style={{ fontSize: 10 }}>
-                          ${(player.owed ?? 0).toFixed(2)} owed
-                        </Badge>
-                      )}
+                      <AmountDueBadge player={player} />
                     </span>
                   </ListGroup.Item>
                 ))}
@@ -738,22 +715,16 @@ export default function PlayersPage() {
                   )}
                   <Row>
                     <Col md={6}>
-                      <h5>Balance</h5>
-                      <h4>
-                        <span className={selectedPlayer.balance >= 0 ? 'text-success' : 'text-danger'}>
-                          ${(selectedPlayer.balance ?? 0).toFixed(2)}
-                        </span>
-                        <small className="text-muted ms-2" style={{ fontSize: 13 }}>
-                          {selectedPlayer.balance > 0 ? '(Prepaid credit)'
-                            : selectedPlayer.balance < 0 ? '(Overdrawn)' : ''}
-                        </small>
-                      </h4>
-                      <h5 className="mb-0">Owed for sessions</h5>
-                      <h4>
-                        <span className={(selectedPlayer.owed ?? 0) > 0 ? 'text-danger' : 'text-success'}>
-                          ${(selectedPlayer.owed ?? 0).toFixed(2)}
+                      <h5 className="mb-0">{selectedAmountDue < 0 ? 'Credit' : 'Amount due'}</h5>
+                      <h4 className="mb-0">
+                        <span className={selectedAmountDue > 0 ? 'text-danger' : 'text-success'}>
+                          ${Math.abs(selectedAmountDue).toFixed(2)}
                         </span>
                       </h4>
+                      <p className="small text-muted mb-0">
+                        Unpaid sessions ${(selectedPlayer.owed ?? 0).toFixed(2)}
+                        {' · '}Prepaid balance ${(selectedPlayer.balance ?? 0).toFixed(2)}
+                      </p>
                       <p className="small text-muted mb-0 mt-1">
                         Total Sessions attended: {selectedPlayer.sessionCount ?? 0}
                       </p>
