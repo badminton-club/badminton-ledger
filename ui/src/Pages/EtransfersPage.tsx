@@ -777,7 +777,8 @@ export default function EtransfersPage() {
                     <Popover.Body>
                       When enabled, a new payment is applied automatically only when the payer is
                       confidently matched and the amount exactly covers all of that player's
-                      reconciled unpaid sessions. If a player paid in several transfers, all of
+                      reconciled unpaid sessions, or exactly equals their combined amount due
+                      (unpaid sessions minus prepaid balance). If a player paid in several transfers, all of
                       their pending payments are settled together when their sum exactly covers
                       those sessions. Otherwise they stay pending for review. Turn this off to send
                       every new payment to review.

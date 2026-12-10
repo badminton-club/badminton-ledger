@@ -287,6 +287,42 @@ describe('importEtransferEmails', () => {
     });
   });
 
+  it.each([
+    ['clears an overdraft and unpaid sessions', -5, 10, 15],
+    ['uses up prepaid credit toward unpaid sessions', 5, 15, 10],
+  ])('auto-settles a payment equal to the combined amount due: %s', async (_label, balance, owed, amount) => {
+    seedPlayer('p1', { balance, owed });
+    helpers.seedClubDoc('sessions', 'unpaid', {
+      date: helpers.ts('2026-08-01'),
+      players: [{
+        id: 'p1', percentage: 100, cost: owed, paid: false, paidVia: null,
+        comped: false, highlighted: false,
+      }],
+    });
+    jest.mocked(gmailMock.searchEtransferEmails).mockResolvedValue([makeParsedEmail({ amount })]);
+
+    expect(await etransfer.importEtransferEmails()).toMatchObject({ autoSettled: 1 });
+    expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({
+      status: 'applied', applicationMethod: 'auto-exact-owed', autoSettledSessionIds: ['unpaid'],
+    });
+    expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
+  });
+
+  it('keeps an overdrawn player pending when the payment covers only the unpaid sessions', async () => {
+    seedPlayer('p1', { balance: -5, owed: 10 });
+    helpers.seedClubDoc('sessions', 'unpaid', {
+      date: helpers.ts('2026-08-01'),
+      players: [{
+        id: 'p1', percentage: 100, cost: 10, paid: false, paidVia: null,
+        comped: false, highlighted: false,
+      }],
+    });
+    jest.mocked(gmailMock.searchEtransferEmails).mockResolvedValue([makeParsedEmail({ amount: 10 })]);
+
+    expect(await etransfer.importEtransferEmails()).toMatchObject({ autoSettled: 0 });
+    expect(helpers.getClubDocData('etransferImports', 'msg-1')).toMatchObject({ status: 'pending' });
+  });
+
   it('keeps an exact matched transfer pending when automatic settlement is disabled', async () => {
     seedPlayer('p1', { balance: 0, owed: 20 });
     helpers.seedClubDoc('sessions', 'unpaid', {

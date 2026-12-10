@@ -156,10 +156,10 @@ describe('PlayersPage', () => {
     expect(screen.getByText('Select a player to view details.')).toBeInTheDocument();
     expect(screen.getByText('Ada Lovelace')).toBeInTheDocument();
     expect(screen.getByText('Bea')).toBeInTheDocument();
-    expect(screen.getByText('$3.50 owed')).toBeInTheDocument();
-    expect(screen.getByText('Overdrawn $4.00')).toBeInTheDocument();
-    expect(screen.queryByText('Overdrawn $12.50')).not.toBeInTheDocument();
-    expect(screen.getByText('$12.50')).toBeInTheDocument();
+    // One combined figure per player: owed minus prepaid balance.
+    expect(screen.getByText('$9.00 credit')).toBeInTheDocument();
+    expect(screen.getByText('$4.00 due')).toBeInTheDocument();
+    expect(screen.queryByText('$3.50 owed')).not.toBeInTheDocument();
     expect(screen.queryByText('-$4.00')).not.toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText(/Search by name/), 'zoe');
@@ -168,10 +168,11 @@ describe('PlayersPage', () => {
     await user.clear(screen.getByPlaceholderText(/Search by name/));
     await user.click(screen.getByText('Ada Lovelace'));
 
-    expect(await screen.findByText('(Prepaid credit)')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Credit' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '$9.00' })).toBeInTheDocument();
+    expect(screen.getByText(/Unpaid sessions \$3\.50 · Prepaid balance \$12\.50/)).toBeInTheDocument();
     expect(await screen.findByText('No balance history yet.')).toBeInTheDocument();
     expect(await screen.findByText('No sessions attended this month.')).toBeInTheDocument();
-    expect(screen.getAllByText('$12.50')).toHaveLength(2);
     expect(screen.getByText('Total Sessions attended: 4')).toBeInTheDocument();
     expect(screen.getByText('League coordinator')).toBeInTheDocument();
     expect(
@@ -342,7 +343,7 @@ describe('PlayersPage', () => {
     expect(screen.getByRole('combobox', { name: 'Default payer' })).toBeDisabled();
   });
 
-  it('sorts players by owed and overdrawn status', async () => {
+  it('sorts players by combined amount due and by credit', async () => {
     const user = userEvent.setup();
     const players = [
       makePlayer({ id: 'p1', firstName: 'Ada', lastName: null, balance: 10 }),
@@ -377,13 +378,13 @@ describe('PlayersPage', () => {
     const listedNames = () =>
       within(playerList as HTMLElement).getAllByRole('button').map(item => item.textContent);
 
-    expect(listedNames()).toEqual(['Ada$10.00', 'BeaOverdrawn $4.00', 'Cora$8.00 owed', 'DinaOverdrawn $12.00$3.00 owed']);
+    expect(listedNames()).toEqual(['Ada$10.00 credit', 'Bea$4.00 due', 'Cora$8.00 due', 'Dina$15.00 due']);
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Sort players' }), 'owed');
-    expect(listedNames()).toEqual(['Cora$8.00 owed', 'DinaOverdrawn $12.00$3.00 owed', 'BeaOverdrawn $4.00', 'Ada$10.00']);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Sort players' }), 'due');
+    expect(listedNames()).toEqual(['Dina$15.00 due', 'Cora$8.00 due', 'Bea$4.00 due', 'Ada$10.00 credit']);
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Sort players' }), 'overdrawn');
-    expect(listedNames()).toEqual(['DinaOverdrawn $12.00$3.00 owed', 'BeaOverdrawn $4.00', 'Cora$8.00 owed', 'Ada$10.00']);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Sort players' }), 'credit');
+    expect(listedNames()).toEqual(['Ada$10.00 credit', 'Bea$4.00 due', 'Cora$8.00 due', 'Dina$15.00 due']);
   });
 
   it('loads wallet-only balance history and the selected player’s sessions', async () => {
@@ -541,7 +542,7 @@ describe('PlayersPage', () => {
 
     await user.click(within(dialog).getByText('Close'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByText('(Prepaid credit)')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Credit' })).toBeInTheDocument();
   });
 
   it('puts the session date, location, and cost above a two-column payment grid after selecting a player', async () => {

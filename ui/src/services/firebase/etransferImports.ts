@@ -386,6 +386,15 @@ async function processFoundEtransferEmails(
     && (!!imp.senderEmail || imp.matchSource === 'mapping')
     && toCents(imp.amount) > 0;
 
+  // A payment qualifies when it exactly equals either the unpaid session
+  // debt alone (prepaid balance left untouched) or the combined amount due
+  // (owed minus balance), which also clears an overdraft or uses up credit.
+  const matchesDebt = (amountCents: number, owed: number, balance: number) => {
+    const owedCents = toCents(owed);
+    const dueCents = owedCents - toCents(balance);
+    return owedCents > 0 && (amountCents === owedCents || (dueCents > 0 && amountCents === dueCents));
+  };
+
   // Applies the given imports as one batch only if together they exactly
   // cover the player's whole debt, re-checked against a fresh preview.
   const settleIfExact = async (
@@ -404,8 +413,9 @@ async function processFoundEtransferEmails(
     const settledCents = preview.settlements
       .filter((settlement) => settlement.playerId === playerId)
       .reduce((sum, settlement) => sum + toCents(settlement.cost), 0);
-    const stillExact = startingOwedCents > 0
-      && totalCents === startingOwedCents
+    const stillExact = matchesDebt(
+      totalCents, preview.startingOwed[playerId] ?? 0, preview.startingBalances[playerId] ?? 0
+    )
       && settledCents === startingOwedCents
       && !preview.blockingSessions.some((session) => session.playerId === playerId);
     if (!stillExact) return false;
@@ -422,7 +432,7 @@ async function processFoundEtransferEmails(
     if (
       !matchedPlayer
       || !isConfidentMatch(etransferImport)
-      || toCents(etransferImport.amount) !== toCents(matchedPlayer.owed ?? 0)
+      || !matchesDebt(toCents(etransferImport.amount), matchedPlayer.owed ?? 0, matchedPlayer.balance ?? 0)
     ) {
       continue;
     }
@@ -455,7 +465,7 @@ async function processFoundEtransferEmails(
         .sort((a, b) => (toJSDate(a.emailDate)?.getTime() ?? 0) - (toJSDate(b.emailDate)?.getTime() ?? 0));
       if (!player || playerPending.length < 2 || !playerPending.every(isConfidentMatch)) continue;
       const totalCents = playerPending.reduce((sum, imp) => sum + toCents(imp.amount), 0);
-      if (totalCents !== toCents(player.owed ?? 0)) continue;
+      if (!matchesDebt(totalCents, player.owed ?? 0, player.balance ?? 0)) continue;
       if (await settleIfExact(playerId, playerPending, 'auto-sum-owed')) {
         autoSettled += playerPending.filter((imp) => newImportIds.has(imp.id)).length;
       }
