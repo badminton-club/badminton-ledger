@@ -8,6 +8,7 @@ import {
   getClubDocData,
   resetFirebaseTestState,
   seedClubDoc,
+  seedClubMetaDoc,
   TEST_CLUB_ID,
   ts,
 } from '../../test-utils/firebaseTestHelpers';
@@ -385,6 +386,30 @@ describe('PlayersPage', () => {
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Sort players' }), 'credit');
     expect(listedNames()).toEqual(['Ada$10.00 credit', 'Bea$4.00 due', 'Cora$8.00 due', 'Dina$15.00 due']);
+  });
+
+  it('flags debt as overdue once the oldest unpaid session passes the club threshold', async () => {
+    const user = userEvent.setup();
+    seedClubMetaDoc(TEST_CLUB_ID, { name: 'Test Club', playerOverdueDays: 5 });
+    const daysAgo = (n: number) => { const d = new Date(); d.setDate(d.getDate() - n); d.setHours(0, 0, 0, 0); return d; };
+    const unpaid = (id: string, cost: number): SessionPlayer => ({
+      id, percentage: 100, cost, paid: false, paidVia: null, comped: false, highlighted: false,
+    });
+    seedSession('old', { date: ts(daysAgo(9)), players: [unpaid('p1', 8)] });
+    seedSession('recent', { date: ts(daysAgo(2)), players: [unpaid('p2', 6)] });
+    renderPage({
+      players: [
+        makePlayer({ id: 'p1', firstName: 'Ada', lastName: null, owed: 8 }),
+        makePlayer({ id: 'p2', firstName: 'Bea', firstNameLower: 'bea', lastName: null, owed: 6 }),
+      ],
+    });
+
+    expect(await screen.findByText('$8.00 due · 9d')).toHaveClass('bg-danger');
+    expect(screen.getByText('$6.00 due')).toHaveClass('bg-warning');
+
+    await user.click(screen.getByLabelText('Overdue only (unpaid > 5 days)'));
+    expect(screen.getByText('Ada')).toBeInTheDocument();
+    expect(screen.queryByText('Bea')).not.toBeInTheDocument();
   });
 
   it('loads wallet-only balance history and the selected player’s sessions', async () => {

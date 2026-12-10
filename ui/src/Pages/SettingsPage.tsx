@@ -12,7 +12,7 @@ import {
   type DriveBackupFile,
 } from '../services/firebase/drive';
 import { encryptBackupPayload, decryptBackupPayload, isEncryptedBackupPayload } from '../services/backupCrypto';
-import { addClubMember, setMemberPlayer, removeClubMember, fetchClubMembers, createClubInvitation, fetchClubInvitations, deleteClubInvitation, setClubTabEnabled, setClubDefaultCourtCount, setClubEtransferSearchWindowDays, setClubEtransferIgnoreAboveAmount, setClubEtransferAutoSettleExactAmounts, setClubEtransferCustomGmailQuery, DEFAULT_ETRANSFER_SEARCH_WINDOW_DAYS, DEFAULT_ETRANSFER_IGNORE_ABOVE_AMOUNT, DEFAULT_ETRANSFER_AUTO_SETTLE_EXACT_AMOUNTS, ETRANSFER_SEARCH_WINDOW_PRESETS, deleteClub, fetchUserClubs, fetchClub, fetchLinkRequests, deleteLinkRequest, addPlayer, fetchProfileEditRequests, deleteProfileEditRequest, updatePlayerProfile } from '../services/firebase';
+import { addClubMember, setMemberPlayer, removeClubMember, fetchClubMembers, createClubInvitation, fetchClubInvitations, deleteClubInvitation, setClubTabEnabled, setClubDefaultCourtCount, setClubPlayerOverdueDays, DEFAULT_PLAYER_OVERDUE_DAYS, setClubEtransferSearchWindowDays, setClubEtransferIgnoreAboveAmount, setClubEtransferAutoSettleExactAmounts, setClubEtransferCustomGmailQuery, DEFAULT_ETRANSFER_SEARCH_WINDOW_DAYS, DEFAULT_ETRANSFER_IGNORE_ABOVE_AMOUNT, DEFAULT_ETRANSFER_AUTO_SETTLE_EXACT_AMOUNTS, ETRANSFER_SEARCH_WINDOW_PRESETS, deleteClub, fetchUserClubs, fetchClub, fetchLinkRequests, deleteLinkRequest, addPlayer, fetchProfileEditRequests, deleteProfileEditRequest, updatePlayerProfile } from '../services/firebase';
 import { auth } from '../services/firebase/client';
 import { setClubEtransferSenderAddresses, normalizeEtransferSenderAddresses, resolveEtransferSenderAddresses, DEFAULT_ETRANSFER_SENDER_ADDRESS } from '../services/firebase';
 import { useAppDispatch, useAppSelector } from '../hooks';
@@ -82,6 +82,10 @@ export default function SettingsPage() {
   const [togglingTab, setTogglingTab] = useState<string | null>(null);
   const [tabsError, setTabsError] = useState('');
   const [defaultCourtCount, setDefaultCourtCount] = useState('4');
+  const [overdueDays, setOverdueDays] = useState(String(DEFAULT_PLAYER_OVERDUE_DAYS));
+  const [overdueSaving, setOverdueSaving] = useState(false);
+  const [overdueError, setOverdueError] = useState('');
+  const [overdueMessage, setOverdueMessage] = useState('');
   const [defaultCourtsLoading, setDefaultCourtsLoading] = useState(false);
   const [defaultCourtsSaving, setDefaultCourtsSaving] = useState(false);
   const [defaultCourtsError, setDefaultCourtsError] = useState('');
@@ -176,6 +180,7 @@ export default function SettingsPage() {
       .then((club) => {
         if (cancelled) return;
         setDefaultCourtCount(String(club?.defaultCourtCount ?? 4));
+        setOverdueDays(String(club?.playerOverdueDays ?? DEFAULT_PLAYER_OVERDUE_DAYS));
         setEtransferSearchWindowDays(club?.etransferSearchWindowDays ?? DEFAULT_ETRANSFER_SEARCH_WINDOW_DAYS);
         const resolvedIgnoreAbove = club?.etransferIgnoreAboveAmount ?? DEFAULT_ETRANSFER_IGNORE_ABOVE_AMOUNT;
         setIgnoreAboveAmountInput(String(resolvedIgnoreAbove));
@@ -575,6 +580,27 @@ export default function SettingsPage() {
     }
   };
 
+  const handleSaveOverdueDays = async () => {
+    if (!clubId) return;
+    const value = Number(overdueDays);
+    if (overdueDays.trim() === '' || !Number.isInteger(value) || value < 0) {
+      setOverdueError('Enter a whole number of days, or 0 to turn this off.');
+      setOverdueMessage('');
+      return;
+    }
+    setOverdueSaving(true);
+    setOverdueError('');
+    setOverdueMessage('');
+    try {
+      await setClubPlayerOverdueDays(clubId, value);
+      setOverdueMessage(value === 0 ? 'Overdue badge turned off.' : 'Overdue threshold saved.');
+    } catch (err) {
+      setOverdueError(err instanceof Error ? err.message : 'Failed to save the overdue threshold.');
+    } finally {
+      setOverdueSaving(false);
+    }
+  };
+
   const handleDeleteClub = async () => {
     if (!clubId || !uid || deleteClubText !== clubId) return;
     if (!window.confirm(`Permanently delete the club "${clubId}"? This cannot be undone.`)) return;
@@ -804,6 +830,42 @@ export default function SettingsPage() {
           </Form.Group>
           {defaultCourtsError && <Alert variant="danger" className="mt-2 mb-0 py-2">{defaultCourtsError}</Alert>}
           {defaultCourtsMessage && <Alert variant="success" className="mt-2 mb-0 py-2">{defaultCourtsMessage}</Alert>}
+        </Card.Body>
+      </Card>
+
+      <Card className="mt-3">
+        <Card.Header>Player debt</Card.Header>
+        <Card.Body>
+          <Card.Text className="text-muted">
+            On the Players list, flag a player's amount due in red once their oldest unpaid session
+            is older than this many days. Set 0 to turn it off.
+          </Card.Text>
+          <Form.Group controlId="settings-player-overdue-days" style={{ maxWidth: 320 }}>
+            <Form.Label>Mark debt overdue after (days)</Form.Label>
+            <InputGroup>
+              <Form.Control
+                type="number"
+                min="0"
+                step="1"
+                value={overdueDays}
+                disabled={defaultCourtsLoading || overdueSaving || !clubId}
+                onChange={(e) => {
+                  setOverdueDays(e.target.value);
+                  setOverdueError('');
+                  setOverdueMessage('');
+                }}
+              />
+              <Button
+                variant="primary"
+                disabled={defaultCourtsLoading || overdueSaving || !clubId}
+                onClick={handleSaveOverdueDays}
+              >
+                {overdueSaving ? <Spinner size="sm" animation="border" /> : 'Save'}
+              </Button>
+            </InputGroup>
+          </Form.Group>
+          {overdueError && <Alert variant="danger" className="mt-2 mb-0 py-2">{overdueError}</Alert>}
+          {overdueMessage && <Alert variant="success" className="mt-2 mb-0 py-2">{overdueMessage}</Alert>}
         </Card.Body>
       </Card>
 

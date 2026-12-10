@@ -16,6 +16,7 @@ import AddPlayerModal from '../components/AddPlayerModal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import {
   db, refs, fetchSessionById, setPlayerSettlement, setPlayerPaidBy,
+  fetchClub, fetchSessions, DEFAULT_PLAYER_OVERDUE_DAYS,
 } from '../services/firebase';
 import { addPlayer, updatePlayerProfile, deletePlayer, setPlayerGuest } from '../services/firebase/players';
 import {
@@ -27,7 +28,8 @@ import {
   selectAllPlayers, selectRosterPlayers, selectGuestPlayers, selectPlayerById,
   selectPlayersStatus, selectPlayersError,
 } from '../features/players/playersSlice';
-import { selectDisabledTabs } from '../features/club/clubSlice';
+import { selectDisabledTabs, selectCurrentClubId } from '../features/club/clubSlice';
+import { differenceInCalendarDays } from 'date-fns';
 import type { NewPlayerInput, PaidVia, Player, Session } from '../types';
 import type { RootState } from '../store';
 import { compareLedgerEntriesNewestFirst } from '../utils/ledgerSort';
@@ -87,10 +89,24 @@ function comparePlayers(a: Player, b: Player, sort: PlayerSort): number {
   return comparePlayerNames(a, b);
 }
 
-function AmountDueBadge({ player }: { player: Player }) {
+function AmountDueBadge({ player, overdueAge, overdueEnabled }: {
+  player: Player;
+  overdueAge?: number;
+  overdueEnabled: boolean;
+}) {
   const due = getAmountDue(player);
+  if (due > 0 && overdueAge !== undefined) {
+    return (
+      <Badge bg="danger" style={{ fontSize: 10 }} title={`Oldest unpaid session is ${overdueAge} days old`}>
+        ${due.toFixed(2)} due · {overdueAge}d
+      </Badge>
+    );
+  }
   if (due > 0) {
-    return <Badge bg="danger" style={{ fontSize: 10 }}>${due.toFixed(2)} due</Badge>;
+    // With the overdue flag on, red is reserved for overdue debt.
+    return overdueEnabled
+      ? <Badge bg="warning" text="dark" style={{ fontSize: 10 }}>${due.toFixed(2)} due</Badge>
+      : <Badge bg="danger" style={{ fontSize: 10 }}>${due.toFixed(2)} due</Badge>;
   }
   if (due < 0) {
     return <Badge bg="primary" pill style={{ fontSize: 10 }}>${Math.abs(due).toFixed(2)} credit</Badge>;
@@ -107,6 +123,7 @@ export default function PlayersPage() {
   const playersStatus = useAppSelector(selectPlayersStatus);
   const playersError  = useAppSelector(selectPlayersError);
   const disabledTabs  = useAppSelector(selectDisabledTabs);
+  const currentClubId = useAppSelector(selectCurrentClubId);
   const selectedPlayer = useAppSelector((s: RootState) =>
     searchParams.get('playerId') ? selectPlayerById(s, searchParams.get('playerId')!) : null
 );
@@ -117,6 +134,9 @@ export default function PlayersPage() {
   const [playerSort,         setPlayerSort]         = useState<PlayerSort>('name');
   const [filteredPlayers,    setFilteredPlayers]     = useState<Player[]>(rosterPlayers);
   const [showGuests,         setShowGuests]          = useState(false);
+  const [overdueOnly,        setOverdueOnly]         = useState(false);
+  const [overdueThreshold,   setOverdueThreshold]    = useState(DEFAULT_PLAYER_OVERDUE_DAYS);
+  const [oldestUnpaidById,   setOldestUnpaidById]    = useState<Map<string, Date>>(new Map());
   const [currentMonth,       setCurrentMonth]        = useState(new Date());
   const [attendedSessions,   setAttendedSessions]    = useState<Session[]>([]);
   const [isLoadingSessions,  setIsLoadingSessions]   = useState(false);
@@ -141,28 +161,77 @@ export default function PlayersPage() {
     setSearchParams(next);
   };
 
+  useEffect(() => {
+    if (!currentClubId) return;
+    let cancelled = false;
+    fetchClub(currentClubId)
+      .then((club) => {
+        if (!cancelled) setOverdueThreshold(club?.playerOverdueDays ?? DEFAULT_PLAYER_OVERDUE_DAYS);
+      })
+      .catch((err) => console.error('Failed to load the overdue threshold:', err));
+    return () => { cancelled = true; };
+  }, [currentClubId]);
+
+  // Oldest unpaid session per player, refreshed whenever anyone's debt changes.
+  const owedSignature = playersList.map(p => `${p.id}:${p.owed ?? 0}`).join('|');
+  useEffect(() => {
+    if (overdueThreshold <= 0 || !owedSignature) {
+      setOldestUnpaidById(new Map());
+      return;
+    }
+    let cancelled = false;
+    fetchSessions({ orderDirection: 'asc' })
+      .then((sessions) => {
+        if (cancelled) return;
+        const oldest = new Map<string, Date>();
+        for (const session of sessions) {
+          for (const entry of session.players) {
+            if (!oldest.has(entry.id) && entry.cost > 0 && isSessionPlayerUnpaid(entry)) {
+              oldest.set(entry.id, session.date);
+            }
+          }
+        }
+        setOldestUnpaidById(oldest);
+      })
+      .catch((err) => console.error('Failed to load unpaid sessions:', err));
+    return () => { cancelled = true; };
+  }, [overdueThreshold, owedSignature]);
+
+  const overdueAgeById = React.useMemo(() => {
+    const ages = new Map<string, number>();
+    if (overdueThreshold <= 0) return ages;
+    const today = new Date();
+    for (const player of playersList) {
+      const oldest = oldestUnpaidById.get(player.id);
+      if (!oldest || getAmountDue(player) <= 0) continue;
+      const age = differenceInCalendarDays(today, oldest);
+      if (age > overdueThreshold) ages.set(player.id, age);
+    }
+    return ages;
+  }, [playersList, oldestUnpaidById, overdueThreshold]);
+
   // Filter and sort
   useEffect(() => {
     const term = searchTerm.toLowerCase();
-    const matchingPlayers = searchTerm.trim()
-      ? rosterPlayers.filter(p =>
-          p.firstName.toLowerCase().includes(term) ||
-          (p.lastName ?? '').toLowerCase().includes(term)
-        )
-      : rosterPlayers;
+    const matchingPlayers = rosterPlayers.filter(p =>
+      (!searchTerm.trim()
+        || p.firstName.toLowerCase().includes(term)
+        || (p.lastName ?? '').toLowerCase().includes(term))
+      && (!overdueOnly || overdueAgeById.has(p.id))
+    );
     setFilteredPlayers([...matchingPlayers].sort((a, b) => comparePlayers(a, b, playerSort)));
-  }, [searchTerm, playerSort, rosterPlayers]);
+  }, [searchTerm, playerSort, rosterPlayers, overdueOnly, overdueAgeById]);
 
   const filteredGuests = React.useMemo(() => {
     const term = searchTerm.toLowerCase();
-    const matchingGuests = searchTerm.trim()
-      ? guestPlayers.filter(p =>
-          p.firstName.toLowerCase().includes(term) ||
-          (p.lastName ?? '').toLowerCase().includes(term)
-        )
-      : guestPlayers;
+    const matchingGuests = guestPlayers.filter(p =>
+      (!searchTerm.trim()
+        || p.firstName.toLowerCase().includes(term)
+        || (p.lastName ?? '').toLowerCase().includes(term))
+      && (!overdueOnly || overdueAgeById.has(p.id))
+    );
     return [...matchingGuests].sort((a, b) => comparePlayers(a, b, playerSort));
-  }, [searchTerm, playerSort, guestPlayers]);
+  }, [searchTerm, playerSort, guestPlayers, overdueOnly, overdueAgeById]);
 
   // Balance ledger
   // Guards against rapid player switches: an older in-flight request resolving
@@ -520,6 +589,16 @@ export default function PlayersPage() {
                   </Form.Select>
                 </Col>
               </Row>
+              {overdueThreshold > 0 && (
+                <Form.Check
+                  id="players-overdue-only"
+                  type="switch"
+                  className="mb-2 small"
+                  label={`Overdue only (unpaid > ${overdueThreshold} days)`}
+                  checked={overdueOnly}
+                  onChange={e => setOverdueOnly(e.target.checked)}
+                />
+              )}
               {playersStatus === 'loading' && playersList.length === 0 && (
                 <div className="text-center"><Spinner animation="border" size="sm" /></div>
               )}
@@ -542,7 +621,7 @@ export default function PlayersPage() {
                   >
                     <span>{formatPlayerName(player)}</span>
                     <span className="d-flex flex-column align-items-end gap-1">
-                      <AmountDueBadge player={player} />
+                      <AmountDueBadge player={player} overdueAge={overdueAgeById.get(player.id)} overdueEnabled={overdueThreshold > 0} />
                     </span>
                   </ListGroup.Item>
                 ))}
@@ -575,7 +654,7 @@ export default function PlayersPage() {
                   >
                     <span>{formatPlayerName(player)} <Badge bg="secondary" style={{ fontSize: 9 }}>Guest</Badge></span>
                     <span className="d-flex flex-column align-items-end gap-1">
-                      <AmountDueBadge player={player} />
+                      <AmountDueBadge player={player} overdueAge={overdueAgeById.get(player.id)} overdueEnabled={overdueThreshold > 0} />
                     </span>
                   </ListGroup.Item>
                 ))}
