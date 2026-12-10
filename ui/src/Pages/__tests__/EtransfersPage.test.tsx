@@ -1307,6 +1307,8 @@ describe('EtransfersPage', () => {
       expect(await screen.findByText(
         'Found 2 mock e-Transfer(s) — 2 new; 2 exact payments automatically settled.'
       )).toBeInTheDocument();
+      expect(screen.getByText('Auto-settled 2 payments')).toBeInTheDocument();
+      expect(screen.getByText('Paid off: Cai Wu.')).toBeInTheDocument();
     });
   });
 });

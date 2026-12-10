@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Container, Card, Button, Table, Spinner, Alert, Form, Modal, Badge, OverlayTrigger, Popover } from 'react-bootstrap';
+import {
+  Container, Card, Button, Table, Spinner, Alert, Form, Modal, Badge, OverlayTrigger, Popover, Toast, ToastContainer,
+} from 'react-bootstrap';
 import { format } from 'date-fns';
 import { Link } from 'react-router-dom';
 import {
@@ -115,6 +117,7 @@ export default function EtransfersPage() {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [searchMessage, setSearchMessage] = useState('');
+  const [importToast, setImportToast] = useState<{ title: string; body: string } | null>(null);
   const [uid, setUid] = useState(auth.currentUser?.uid);
   const [gmailConnected, setGmailConnected] = useState<boolean | null>(null);
   const [gmailEmailAddress, setGmailEmailAddress] = useState('');
@@ -415,7 +418,7 @@ export default function EtransfersPage() {
     setSearchError('');
     setSearchMessage('');
     try {
-      const { found, created, autoSettled, ignored } = await importEtransferEmails(
+      const result = await importEtransferEmails(
         senderAddresses,
         searchAfterDate,
         ignoreAboveAmount,
@@ -423,7 +426,9 @@ export default function EtransfersPage() {
         autoSettleExactAmounts
       );
       if (!isCurrentConnection(generation)) return;
-      setSearchMessage(describeImportResult({ found, created, autoSettled, ignored }, ignoreAboveAmount));
+      const message = describeImportResult(result, ignoreAboveAmount);
+      setSearchMessage(message);
+      showImportToast(result);
       await load();
     } catch (err) {
       if (!isCurrentConnection(generation)) return;
@@ -438,6 +443,19 @@ export default function EtransfersPage() {
     } finally {
       if (isCurrentConnection(generation)) setSearching(false);
     }
+  };
+
+  // A pop-up for the outcome that matters most: debts paid off without review.
+  const showImportToast = (result: EtransferImportResult) => {
+    if (result.autoSettled === 0) return;
+    const names = result.settledPlayerIds.map((id) => {
+      const player = players.find((p) => p.id === id);
+      return player ? formatPlayerName(player) : 'Unknown player';
+    });
+    setImportToast({
+      title: `Auto-settled ${result.autoSettled} payment${result.autoSettled === 1 ? '' : 's'}`,
+      body: `Paid off: ${names.join(', ')}.`,
+    });
   };
 
   const updateRowEdit = (id: string, patch: Partial<RowEdit>) => {
@@ -699,6 +717,20 @@ export default function EtransfersPage() {
 
   return (
     <Container className="py-4">
+      <ToastContainer position="top-end" className="p-3 position-fixed" style={{ zIndex: 1080 }}>
+        <Toast
+          show={!!importToast}
+          onClose={() => setImportToast(null)}
+          bg="success"
+          delay={10000}
+          autohide
+        >
+          <Toast.Header>
+            <strong className="me-auto">{importToast?.title}</strong>
+          </Toast.Header>
+          <Toast.Body className="text-white">{importToast?.body}</Toast.Body>
+        </Toast>
+      </ToastContainer>
       <h2>e-Transfer Import</h2>
       <p className="text-muted">
         Search Gmail for Interac e-Transfer notifications, review suggested player matches, and
@@ -882,9 +914,10 @@ export default function EtransfersPage() {
         autoSettleExactAmounts={autoSettleExactAmounts}
         onImported={async (result, note) => {
           setSearchError('');
-          setSearchMessage(
-            describeImportResult(result, ignoreAboveAmount ?? 0, 'mock e-Transfer(s)') + (note ? ` ${note}` : '')
-          );
+          const message = describeImportResult(result, ignoreAboveAmount ?? 0, 'mock e-Transfer(s)')
+            + (note ? ` ${note}` : '');
+          setSearchMessage(message);
+          showImportToast(result);
           await load();
         }}
       />
