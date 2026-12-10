@@ -43,6 +43,7 @@ export default function DevMockEtransferPanel({
     }));
   };
 
+  const draftPlayer = players.find((p) => p.id === draft.playerId);
   const draftAmount = Number(draft.amount);
   const draftValid = !!draft.senderName.trim() && Number.isFinite(draftAmount) && draftAmount > 0;
 
@@ -65,6 +66,7 @@ export default function DevMockEtransferPanel({
     setMessage('');
     setError('');
     try {
+      const nameOnly = queue.filter((mock) => !mock.senderEmail).length;
       const { created, autoSettled, ignored } = await importMockEtransferEmails(
         queue, ignoreAboveAmount, autoSettleExactAmounts
       );
@@ -72,6 +74,10 @@ export default function DevMockEtransferPanel({
         `Imported ${created} mock e-Transfer${created === 1 ? '' : 's'}`
         + ` — ${autoSettled} auto-settled, ${created - autoSettled} pending`
         + `${ignored > 0 ? `, ${ignored} ignored (over the limit)` : ''}.`
+        + (nameOnly > 0 && created > autoSettled
+          ? ` ${nameOnly} had no sender email, so they matched by name only and always need review`
+            + ' unless a saved payer mapping exists.'
+          : '')
       );
       setQueue([]);
       await onImported();
@@ -93,7 +99,8 @@ export default function DevMockEtransferPanel({
           Adds fake autodeposit emails as if a Gmail scan found them. They use the same
           matching, the auto-settle setting above, and the &ldquo;Ignore amounts over&rdquo;
           limit. Queue several and import them together to test a debt paid in parts.
-          Leave the email blank to test a name-only match.
+          Auto-settle needs a sender email (or a saved payer mapping); a blank email is a
+          name-only match that always stays pending for review.
         </p>
         <div className="d-flex flex-wrap align-items-end gap-2 mb-2">
           <Form.Group controlId="dev-mock-player">
@@ -147,6 +154,12 @@ export default function DevMockEtransferPanel({
             Add to batch
           </Button>
         </div>
+        {draftPlayer && !draftPlayer.email && !draft.senderEmail.trim() && (
+          <Alert variant="warning" className="py-1 px-2 small mb-2">
+            {formatPlayerName(draftPlayer)} has no email on file, so this mock is name-only and
+            won&rsquo;t auto-settle. Type any sender email to test auto-settle.
+          </Alert>
+        )}
         {queue.length > 0 && (
           <Table size="sm" className="mb-2">
             <thead>
@@ -156,7 +169,13 @@ export default function DevMockEtransferPanel({
               {queue.map((mock, i) => (
                 <tr key={i}>
                   <td>{mock.senderName}</td>
-                  <td>{mock.senderEmail ?? <span className="text-muted">name only</span>}</td>
+                  <td>
+                    {mock.senderEmail ?? (
+                      <Badge bg="secondary" title="Name-only matches always need review">
+                        name only · needs review
+                      </Badge>
+                    )}
+                  </td>
                   <td>${mock.amount.toFixed(2)}</td>
                   <td>{mock.memo}</td>
                   <td className="text-end">

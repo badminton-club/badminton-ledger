@@ -1275,7 +1275,11 @@ describe('EtransfersPage', () => {
       await user.click(panel.getByRole('button', { name: 'Add to batch' }));
       await user.click(panel.getByRole('button', { name: 'Import 1 mock e-Transfer' }));
 
-      expect(await panel.findByText('Imported 1 mock e-Transfer — 0 auto-settled, 1 pending.')).toBeInTheDocument();
+      expect(panel.getByText(/has no email on file/)).toBeInTheDocument();
+      expect(await panel.findByText(
+        'Imported 1 mock e-Transfer — 0 auto-settled, 1 pending. 1 had no sender email, so they matched by name only'
+        + ' and always need review unless a saved payer mapping exists.'
+      )).toBeInTheDocument();
       expect(await screen.findByText('Pending review (1)')).toBeInTheDocument();
       expect(searchEtransferEmails).not.toHaveBeenCalled();
     });
