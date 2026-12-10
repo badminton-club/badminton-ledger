@@ -499,6 +499,39 @@ describe('importEtransferEmails', () => {
   });
 });
 
+describe('importMockEtransferEmails', () => {
+  const originalProjectId = process.env.REACT_APP_FIREBASE_PROJECT_ID;
+  afterEach(() => { process.env.REACT_APP_FIREBASE_PROJECT_ID = originalProjectId; });
+
+  it('runs mock transfers through the real pipeline, auto-settling a debt paid in parts', async () => {
+    process.env.REACT_APP_FIREBASE_PROJECT_ID = 'badminton-ledger';
+    seedPlayer('p1', { balance: 0, owed: 20 });
+    helpers.seedClubDoc('sessions', 'unpaid', {
+      date: helpers.ts('2026-08-01'),
+      players: [{ id: 'p1', percentage: 100, cost: 20, paid: false, paidVia: null, comped: false, highlighted: false }],
+    });
+
+    const result = await etransfer.importMockEtransferEmails([
+      { senderName: 'Cai Wu', senderEmail: 'cai@example.com', amount: 12 },
+      { senderName: 'Cai Wu', senderEmail: 'cai@example.com', amount: 8 },
+    ]);
+
+    expect(result).toEqual({ found: 2, created: 2, autoSettled: 2, ignored: 0 });
+    expect(gmailMock.searchEtransferEmails).not.toHaveBeenCalled();
+    expect(helpers.getClubDocData('players', 'p1')).toMatchObject({ balance: 0, owed: 0 });
+  });
+
+  it('refuses to run outside the development Firebase project', async () => {
+    process.env.REACT_APP_FIREBASE_PROJECT_ID = 'badminton-ledger-prod';
+    seedPlayer('p1');
+
+    await expect(etransfer.importMockEtransferEmails([
+      { senderName: 'Cai Wu', amount: 5 },
+    ])).rejects.toThrow('only available in development');
+    expect(await etransfer.fetchPendingEtransferImports()).toEqual([]);
+  });
+});
+
 describe('applyEtransferImport', () => {
   function seedPendingImport(overrides: Record<string, unknown> = {}) {
     helpers.seedClubDoc('etransferImports', 'msg-1', {

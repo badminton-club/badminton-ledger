@@ -31,6 +31,7 @@ import {
   getGmailConnectionStatus, startGmailConnection, disconnectGmail, GmailConnectionRequiredError,
 } from '../services/firebase/gmail';
 import { auth } from '../services/firebase/client';
+import DevMockEtransferPanel from '../components/DevMockEtransferPanel';
 import { useAppSelector } from '../hooks';
 import { selectAllPlayers } from '../features/players/playersSlice';
 import { selectIsClubAdmin, selectCurrentClubId } from '../features/club/clubSlice';
@@ -866,6 +867,13 @@ export default function EtransfersPage() {
           </Card.Body>
         )}
       </Card>
+
+      <DevMockEtransferPanel
+        players={players}
+        ignoreAboveAmount={ignoreAboveAmount}
+        autoSettleExactAmounts={autoSettleExactAmounts}
+        onImported={() => load()}
+      />
 
       {loadError && <Alert variant="danger">{loadError}</Alert>}
       {batchMessage && <Alert variant="success">{batchMessage}</Alert>}

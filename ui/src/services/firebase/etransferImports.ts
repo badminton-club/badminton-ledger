@@ -15,6 +15,7 @@ import { db, refs, auth } from './client';
 import { serviceCall, toJSDate } from './utils';
 import { fetchSessions } from './sessions';
 import { formatPlayerName } from './players';
+import { isDevToolsEnabled } from '../../utils/devTools';
 import {
   searchEtransferEmails,
   DEFAULT_ETRANSFER_SENDER_ADDRESS,
@@ -296,119 +297,172 @@ export async function importEtransferEmails(
 ): Promise<EtransferImportResult> {
   return serviceCall('importEtransferEmails', async () => {
     const allFound = await searchEtransferEmails(senderAddress, searchAfterDate, customGmailQuery);
-    if (allFound.length === 0) return { found: 0, created: 0, autoSettled: 0, ignored: 0 };
-
-    const ignoreAboveCents = toCents(ignoreAboveAmount);
-    const parsed = allFound.filter((p) => toCents(p.amount) <= ignoreAboveCents);
-    const ignored = allFound.length - parsed.length;
-    if (parsed.length === 0) return { found: allFound.length, created: 0, autoSettled: 0, ignored };
-
-    // A club's search results are a handful of emails at a time, so checking
-    // each message id individually keeps this simple and avoids Firestore's
-    // 30-item cap on `in` queries — no chunking needed.
-    const existsChecks = await Promise.all(
-      parsed.map((p) => getDoc(doc(refs.etransferImports, p.gmailMessageId)))
-    );
-    const toCreate = parsed.filter((_, i) => !existsChecks[i].exists());
-    const players = toCreate.length > 0 ? await fetchPlayersForMatching() : [];
-
-    const newImports: EtransferImport[] = [];
-    const orderedToCreate = [...toCreate].sort(
-      (a, b) => a.emailDate.getTime() - b.emailDate.getTime()
-    );
-    for (const email of orderedToCreate) {
-      newImports.push(await createPendingImport(email, players));
-    }
-
-    let autoSettled = 0;
-    if (!autoSettleExactAmounts) {
-      return { found: allFound.length, created: toCreate.length, autoSettled, ignored };
-    }
-
-    // Only confidently matched imports (sender email, or an admin-confirmed
-    // mapping) may be applied without review; name-only guesses never are.
-    const isConfidentMatch = (imp: EtransferImport) => !!imp.matchedPlayerId
-      && (!!imp.senderEmail || imp.matchSource === 'mapping')
-      && toCents(imp.amount) > 0;
-
-    // Applies the given imports as one batch only if together they exactly
-    // cover the player's whole debt, re-checked against a fresh preview.
-    const settleIfExact = async (
-      playerId: string,
-      imports: EtransferImport[],
-      applicationMethod: EtransferApplicationMethod
-    ): Promise<boolean> => {
-      const preview = await previewEtransferApprovalBatch(imports.map((imp) => ({
-        importId: imp.id,
-        playerId,
-        amount: imp.amount,
-        rememberMapping: false,
-      })));
-      const totalCents = imports.reduce((sum, imp) => sum + toCents(imp.amount), 0);
-      const startingOwedCents = toCents(preview.startingOwed[playerId] ?? 0);
-      const settledCents = preview.settlements
-        .filter((settlement) => settlement.playerId === playerId)
-        .reduce((sum, settlement) => sum + toCents(settlement.cost), 0);
-      const stillExact = startingOwedCents > 0
-        && totalCents === startingOwedCents
-        && settledCents === startingOwedCents
-        && !preview.blockingSessions.some((session) => session.playerId === playerId);
-      if (!stillExact) return false;
-      await applyEtransferApprovalBatch(preview, { applicationMethod });
-      return true;
-    };
-
-    const playerById = new Map(players.map((player) => [player.id, player]));
-    const settledImportIds = new Set<string>();
-    for (const etransferImport of newImports) {
-      const matchedPlayer = etransferImport.matchedPlayerId
-        ? playerById.get(etransferImport.matchedPlayerId)
-        : null;
-      if (
-        !matchedPlayer
-        || !isConfidentMatch(etransferImport)
-        || toCents(etransferImport.amount) !== toCents(matchedPlayer.owed ?? 0)
-      ) {
-        continue;
-      }
-      if (await settleIfExact(matchedPlayer.id, [etransferImport], 'auto-exact-owed')) {
-        settledImportIds.add(etransferImport.id);
-        autoSettled += 1;
-      }
-    }
-
-    // A player may pay one debt in several transfers. When every pending
-    // transfer from that player is confidently matched and together they
-    // exactly equal what they owe, settle them as one batch. Any mismatch is
-    // left pending for a human to review.
-    const playersWithNewPending = new Set(
-      newImports
-        .filter((imp) => !settledImportIds.has(imp.id) && imp.matchedPlayerId)
-        .map((imp) => imp.matchedPlayerId as string)
-    );
-    if (playersWithNewPending.size > 0) {
-      const [pendingImports, freshPlayers] = await Promise.all([
-        fetchPendingEtransferImports(),
-        fetchPlayersForMatching(),
-      ]);
-      const freshPlayerById = new Map(freshPlayers.map((player) => [player.id, player]));
-      const newImportIds = new Set(newImports.map((imp) => imp.id));
-      for (const playerId of playersWithNewPending) {
-        const player = freshPlayerById.get(playerId);
-        const playerPending = pendingImports
-          .filter((imp) => imp.matchedPlayerId === playerId)
-          .sort((a, b) => (toJSDate(a.emailDate)?.getTime() ?? 0) - (toJSDate(b.emailDate)?.getTime() ?? 0));
-        if (!player || playerPending.length < 2 || !playerPending.every(isConfidentMatch)) continue;
-        const totalCents = playerPending.reduce((sum, imp) => sum + toCents(imp.amount), 0);
-        if (totalCents !== toCents(player.owed ?? 0)) continue;
-        if (await settleIfExact(playerId, playerPending, 'auto-sum-owed')) {
-          autoSettled += playerPending.filter((imp) => newImportIds.has(imp.id)).length;
-        }
-      }
-    }
-
-    return { found: allFound.length, created: toCreate.length, autoSettled, ignored };
+    return processFoundEtransferEmails(allFound, ignoreAboveAmount, autoSettleExactAmounts);
   });
+}
+
+export interface MockEtransferInput {
+  senderName: string;
+  senderEmail?: string | null;
+  amount: number;
+  memo?: string | null;
+  emailDate?: Date;
+}
+
+/**
+ * DEV ONLY: records fake autodeposit emails as if a Gmail scan had just found
+ * them, running the same matching and auto-settle pipeline as a real scan.
+ * Refuses to run outside the development Firebase project.
+ */
+export async function importMockEtransferEmails(
+  mocks: MockEtransferInput[],
+  ignoreAboveAmount: number = DEFAULT_ETRANSFER_IGNORE_ABOVE_AMOUNT,
+  autoSettleExactAmounts: boolean = true
+): Promise<EtransferImportResult> {
+  return serviceCall('importMockEtransferEmails', async () => {
+    if (!isDevToolsEnabled()) {
+      throw new Error('Mock e-Transfers are only available in development.');
+    }
+    const now = Date.now();
+    const emails: ParsedEtransferEmail[] = mocks.map((mock, i) => {
+      if (!mock.senderName.trim()) throw new Error('Each mock e-Transfer needs a sender name.');
+      if (!Number.isFinite(mock.amount) || mock.amount <= 0) {
+        throw new Error('Each mock e-Transfer needs an amount above $0.');
+      }
+      const id = `mock-${now}-${i}-${Math.random().toString(36).slice(2, 8)}`;
+      return {
+        gmailMessageId: id,
+        gmailThreadId: id,
+        subject: `[MOCK] INTERAC e-Transfer: ${mock.senderName.trim()} sent you money`,
+        senderName: mock.senderName.trim(),
+        senderEmail: mock.senderEmail?.trim().toLowerCase() || null,
+        amount: Math.round(mock.amount * 100) / 100,
+        memo: mock.memo?.trim() || null,
+        referenceNumber: null,
+        emailDate: mock.emailDate ?? new Date(now + i),
+      };
+    });
+    return processFoundEtransferEmails(emails, ignoreAboveAmount, autoSettleExactAmounts);
+  });
+}
+
+async function processFoundEtransferEmails(
+  allFound: ParsedEtransferEmail[],
+  ignoreAboveAmount: number,
+  autoSettleExactAmounts: boolean
+): Promise<EtransferImportResult> {
+  if (allFound.length === 0) return { found: 0, created: 0, autoSettled: 0, ignored: 0 };
+
+  const ignoreAboveCents = toCents(ignoreAboveAmount);
+  const parsed = allFound.filter((p) => toCents(p.amount) <= ignoreAboveCents);
+  const ignored = allFound.length - parsed.length;
+  if (parsed.length === 0) return { found: allFound.length, created: 0, autoSettled: 0, ignored };
+
+  // A club's search results are a handful of emails at a time, so checking
+  // each message id individually keeps this simple and avoids Firestore's
+  // 30-item cap on `in` queries — no chunking needed.
+  const existsChecks = await Promise.all(
+    parsed.map((p) => getDoc(doc(refs.etransferImports, p.gmailMessageId)))
+  );
+  const toCreate = parsed.filter((_, i) => !existsChecks[i].exists());
+  const players = toCreate.length > 0 ? await fetchPlayersForMatching() : [];
+
+  const newImports: EtransferImport[] = [];
+  const orderedToCreate = [...toCreate].sort(
+    (a, b) => a.emailDate.getTime() - b.emailDate.getTime()
+  );
+  for (const email of orderedToCreate) {
+    newImports.push(await createPendingImport(email, players));
+  }
+
+  let autoSettled = 0;
+  if (!autoSettleExactAmounts) {
+    return { found: allFound.length, created: toCreate.length, autoSettled, ignored };
+  }
+
+  // Only confidently matched imports (sender email, or an admin-confirmed
+  // mapping) may be applied without review; name-only guesses never are.
+  const isConfidentMatch = (imp: EtransferImport) => !!imp.matchedPlayerId
+    && (!!imp.senderEmail || imp.matchSource === 'mapping')
+    && toCents(imp.amount) > 0;
+
+  // Applies the given imports as one batch only if together they exactly
+  // cover the player's whole debt, re-checked against a fresh preview.
+  const settleIfExact = async (
+    playerId: string,
+    imports: EtransferImport[],
+    applicationMethod: EtransferApplicationMethod
+  ): Promise<boolean> => {
+    const preview = await previewEtransferApprovalBatch(imports.map((imp) => ({
+      importId: imp.id,
+      playerId,
+      amount: imp.amount,
+      rememberMapping: false,
+    })));
+    const totalCents = imports.reduce((sum, imp) => sum + toCents(imp.amount), 0);
+    const startingOwedCents = toCents(preview.startingOwed[playerId] ?? 0);
+    const settledCents = preview.settlements
+      .filter((settlement) => settlement.playerId === playerId)
+      .reduce((sum, settlement) => sum + toCents(settlement.cost), 0);
+    const stillExact = startingOwedCents > 0
+      && totalCents === startingOwedCents
+      && settledCents === startingOwedCents
+      && !preview.blockingSessions.some((session) => session.playerId === playerId);
+    if (!stillExact) return false;
+    await applyEtransferApprovalBatch(preview, { applicationMethod });
+    return true;
+  };
+
+  const playerById = new Map(players.map((player) => [player.id, player]));
+  const settledImportIds = new Set<string>();
+  for (const etransferImport of newImports) {
+    const matchedPlayer = etransferImport.matchedPlayerId
+      ? playerById.get(etransferImport.matchedPlayerId)
+      : null;
+    if (
+      !matchedPlayer
+      || !isConfidentMatch(etransferImport)
+      || toCents(etransferImport.amount) !== toCents(matchedPlayer.owed ?? 0)
+    ) {
+      continue;
+    }
+    if (await settleIfExact(matchedPlayer.id, [etransferImport], 'auto-exact-owed')) {
+      settledImportIds.add(etransferImport.id);
+      autoSettled += 1;
+    }
+  }
+
+  // A player may pay one debt in several transfers. When every pending
+  // transfer from that player is confidently matched and together they
+  // exactly equal what they owe, settle them as one batch. Any mismatch is
+  // left pending for a human to review.
+  const playersWithNewPending = new Set(
+    newImports
+      .filter((imp) => !settledImportIds.has(imp.id) && imp.matchedPlayerId)
+      .map((imp) => imp.matchedPlayerId as string)
+  );
+  if (playersWithNewPending.size > 0) {
+    const [pendingImports, freshPlayers] = await Promise.all([
+      fetchPendingEtransferImports(),
+      fetchPlayersForMatching(),
+    ]);
+    const freshPlayerById = new Map(freshPlayers.map((player) => [player.id, player]));
+    const newImportIds = new Set(newImports.map((imp) => imp.id));
+    for (const playerId of playersWithNewPending) {
+      const player = freshPlayerById.get(playerId);
+      const playerPending = pendingImports
+        .filter((imp) => imp.matchedPlayerId === playerId)
+        .sort((a, b) => (toJSDate(a.emailDate)?.getTime() ?? 0) - (toJSDate(b.emailDate)?.getTime() ?? 0));
+      if (!player || playerPending.length < 2 || !playerPending.every(isConfidentMatch)) continue;
+      const totalCents = playerPending.reduce((sum, imp) => sum + toCents(imp.amount), 0);
+      if (totalCents !== toCents(player.owed ?? 0)) continue;
+      if (await settleIfExact(playerId, playerPending, 'auto-sum-owed')) {
+        autoSettled += playerPending.filter((imp) => newImportIds.has(imp.id)).length;
+      }
+    }
+  }
+
+  return { found: allFound.length, created: toCreate.length, autoSettled, ignored };
 }
 
 async function createPendingImport(email: ParsedEtransferEmail, players: Player[]): Promise<EtransferImport> {

@@ -1250,4 +1250,34 @@ describe('EtransfersPage', () => {
     resolveReject();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
+  describe('dev-only mock e-Transfers', () => {
+    const originalProjectId = process.env.REACT_APP_FIREBASE_PROJECT_ID;
+    afterEach(() => { process.env.REACT_APP_FIREBASE_PROJECT_ID = originalProjectId; });
+
+    it('is hidden on the production Firebase project', async () => {
+      process.env.REACT_APP_FIREBASE_PROJECT_ID = 'badminton-ledger-prod';
+      renderPage();
+      expect(await screen.findByText(/Pending review/)).toBeInTheDocument();
+      expect(screen.queryByTestId('dev-mock-etransfers')).not.toBeInTheDocument();
+    });
+
+    it('queues mocks filled from a player and imports them for review', async () => {
+      process.env.REACT_APP_FIREBASE_PROJECT_ID = 'badminton-ledger';
+      const user = userEvent.setup();
+      const { id, ...player } = makePlayer();
+      seedClubDoc('players', id, player);
+      renderPage();
+
+      const panel = within(await screen.findByTestId('dev-mock-etransfers'));
+      await user.selectOptions(panel.getByLabelText('Fill from player'), 'p1');
+      expect(panel.getByLabelText('Sender name')).toHaveValue('Cai Wu');
+      await user.type(panel.getByLabelText('Amount'), '7.5');
+      await user.click(panel.getByRole('button', { name: 'Add to batch' }));
+      await user.click(panel.getByRole('button', { name: 'Import 1 mock e-Transfer' }));
+
+      expect(await panel.findByText('Imported 1 mock e-Transfer — 0 auto-settled, 1 pending.')).toBeInTheDocument();
+      expect(await screen.findByText('Pending review (1)')).toBeInTheDocument();
+      expect(searchEtransferEmails).not.toHaveBeenCalled();
+    });
+  });
 });
