@@ -25,6 +25,7 @@ import {
   ETRANSFER_SEARCH_WINDOW_PRESETS,
   resolveEtransferSearchAfterDate,
   type EtransferBatchPreview,
+  type EtransferImportResult,
 } from '../services/firebase';
 import { toJSDate } from '../services/firebase/utils';
 import {
@@ -36,6 +37,30 @@ import { useAppSelector } from '../hooks';
 import { selectAllPlayers } from '../features/players/playersSlice';
 import { selectIsClubAdmin, selectCurrentClubId } from '../features/club/clubSlice';
 import type { EtransferImport, EtransferSenderMapping } from '../types';
+
+function describeImportResult(
+  { found, created, autoSettled, ignored }: EtransferImportResult,
+  ignoreAboveAmount: number,
+  noun = 'email(s)'
+): string {
+  const pendingCreated = created - autoSettled;
+  const alreadyReviewed = found - ignored - created;
+  const ignoredNote = ignored > 0
+    ? ` ${ignored} ignored (over $${ignoreAboveAmount.toFixed(2)}).`
+    : '';
+  if (found === 0) return 'No new autodeposit emails found.';
+  if (created > 0) {
+    return autoSettled > 0
+      ? `Found ${found} ${noun} — ${created} new; ${autoSettled} exact payment`
+        + `${autoSettled === 1 ? '' : 's'} automatically settled`
+        + `${pendingCreated > 0 ? ` and ${pendingCreated} added below for review` : ''}.`
+        + ignoredNote
+      : `Found ${found} ${noun} — ${created} new, added below for review.${ignoredNote}`;
+  }
+  return alreadyReviewed > 0
+    ? `Found ${found} ${noun} — all already reviewed.${ignoredNote}`
+    : `Found ${found} ${noun} — all ignored (over $${ignoreAboveAmount.toFixed(2)}).`;
+}
 
 const money = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
 
@@ -398,25 +423,7 @@ export default function EtransfersPage() {
         autoSettleExactAmounts
       );
       if (!isCurrentConnection(generation)) return;
-      const pendingCreated = created - autoSettled;
-      const alreadyReviewed = found - ignored - created;
-      const ignoredNote = ignored > 0
-        ? ` ${ignored} ignored (over $${ignoreAboveAmount.toFixed(2)}).`
-        : '';
-      setSearchMessage(
-        found === 0
-          ? 'No new autodeposit emails found.'
-          : created > 0
-            ? autoSettled > 0
-              ? `Found ${found} email(s) — ${created} new; ${autoSettled} exact payment`
-                + `${autoSettled === 1 ? '' : 's'} automatically settled`
-                + `${pendingCreated > 0 ? ` and ${pendingCreated} added below for review` : ''}.`
-                + ignoredNote
-              : `Found ${found} email(s) — ${created} new, added below for review.${ignoredNote}`
-            : alreadyReviewed > 0
-              ? `Found ${found} email(s) — all already reviewed.${ignoredNote}`
-              : `Found ${found} email(s) — all ignored (over $${ignoreAboveAmount.toFixed(2)}).`
-      );
+      setSearchMessage(describeImportResult({ found, created, autoSettled, ignored }, ignoreAboveAmount));
       await load();
     } catch (err) {
       if (!isCurrentConnection(generation)) return;
@@ -872,7 +879,13 @@ export default function EtransfersPage() {
         players={players}
         ignoreAboveAmount={ignoreAboveAmount}
         autoSettleExactAmounts={autoSettleExactAmounts}
-        onImported={() => load()}
+        onImported={async (result, note) => {
+          setSearchError('');
+          setSearchMessage(
+            describeImportResult(result, ignoreAboveAmount ?? 0, 'mock e-Transfer(s)') + (note ? ` ${note}` : '')
+          );
+          await load();
+        }}
       />
 
       {loadError && <Alert variant="danger">{loadError}</Alert>}

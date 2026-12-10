@@ -4,6 +4,7 @@ import {
   formatPlayerName,
   importMockEtransferEmails,
   type MockEtransferInput,
+  type EtransferImportResult,
 } from '../services/firebase';
 import { isDevToolsEnabled } from '../utils/devTools';
 import type { Player } from '../types';
@@ -12,7 +13,8 @@ interface Props {
   players: Player[];
   ignoreAboveAmount: number | null;
   autoSettleExactAmounts: boolean;
-  onImported: () => Promise<void> | void;
+  // Reports the result through the page's scan banner, like a Gmail scan.
+  onImported: (result: EtransferImportResult, note: string) => Promise<void> | void;
 }
 
 const EMPTY_DRAFT = { playerId: '', senderName: '', senderEmail: '', amount: '', memo: '' };
@@ -27,7 +29,6 @@ export default function DevMockEtransferPanel({
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [queue, setQueue] = useState<MockEtransferInput[]>([]);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
   if (!isDevToolsEnabled()) return null;
@@ -56,31 +57,24 @@ export default function DevMockEtransferPanel({
       memo: draft.memo.trim() || null,
     }]);
     setDraft((prev) => ({ ...prev, amount: '', memo: '' }));
-    setMessage('');
     setError('');
   };
 
   const importQueue = async () => {
     if (queue.length === 0 || ignoreAboveAmount == null) return;
     setBusy(true);
-    setMessage('');
     setError('');
     try {
       const nameOnly = queue.filter((mock) => !mock.senderEmail).length;
-      const { created, autoSettled, ignored } = await importMockEtransferEmails(
-        queue, ignoreAboveAmount, autoSettleExactAmounts
-      );
-      setMessage(
-        `Imported ${created} mock e-Transfer${created === 1 ? '' : 's'}`
-        + ` — ${autoSettled} auto-settled, ${created - autoSettled} pending`
-        + `${ignored > 0 ? `, ${ignored} ignored (over the limit)` : ''}.`
-        + (nameOnly > 0 && created > autoSettled
-          ? ` ${nameOnly} had no sender email, so they matched by name only and always need review`
-            + ' unless a saved payer mapping exists.'
-          : '')
-      );
+      const result = await importMockEtransferEmails(queue, ignoreAboveAmount, autoSettleExactAmounts);
       setQueue([]);
-      await onImported();
+      await onImported(
+        result,
+        nameOnly > 0 && result.created > result.autoSettled
+          ? `${nameOnly} had no sender email, so they matched by name only and always need review`
+            + ' unless a saved payer mapping exists.'
+          : ''
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to import mock e-Transfers.');
     } finally {
@@ -204,7 +198,6 @@ export default function DevMockEtransferPanel({
             ? <><Spinner size="sm" animation="border" className="me-2" />Importing…</>
             : `Import ${queue.length} mock e-Transfer${queue.length === 1 ? '' : 's'}`}
         </Button>
-        {message && <Alert variant="info" className="mt-2 mb-0 py-2">{message}</Alert>}
         {error && <Alert variant="danger" className="mt-2 mb-0 py-2">{error}</Alert>}
       </Card.Body>
     </Card>

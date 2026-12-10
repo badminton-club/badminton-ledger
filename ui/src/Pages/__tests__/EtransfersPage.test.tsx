@@ -1276,12 +1276,37 @@ describe('EtransfersPage', () => {
       await user.click(panel.getByRole('button', { name: 'Import 1 mock e-Transfer' }));
 
       expect(panel.getByText(/has no email on file/)).toBeInTheDocument();
-      expect(await panel.findByText(
-        'Imported 1 mock e-Transfer — 0 auto-settled, 1 pending. 1 had no sender email, so they matched by name only'
-        + ' and always need review unless a saved payer mapping exists.'
+      expect(await screen.findByText(
+        'Found 1 mock e-Transfer(s) — 1 new, added below for review. 1 had no sender email, so they matched by'
+        + ' name only and always need review unless a saved payer mapping exists.'
       )).toBeInTheDocument();
       expect(await screen.findByText('Pending review (1)')).toBeInTheDocument();
       expect(searchEtransferEmails).not.toHaveBeenCalled();
+    });
+
+    it('reports auto-settled mocks in the scan banner, like a Gmail scan', async () => {
+      process.env.REACT_APP_FIREBASE_PROJECT_ID = 'badminton-ledger';
+      const user = userEvent.setup();
+      const { id, ...player } = makePlayer({ balance: 0, owed: 20 });
+      seedClubDoc('players', id, player);
+      seedClubDoc('sessions', 'unpaid', {
+        date: ts('2026-08-01'),
+        players: [{ id: 'p1', percentage: 100, cost: 20, paid: false, paidVia: null, comped: false, highlighted: false }],
+      });
+      renderPage();
+
+      const panel = within(await screen.findByTestId('dev-mock-etransfers'));
+      await user.type(panel.getByLabelText('Sender name'), 'Cai Wu');
+      await user.type(panel.getByLabelText('Sender email'), 'cai@example.com');
+      for (const amount of ['12', '8']) {
+        await user.type(panel.getByLabelText('Amount'), amount);
+        await user.click(panel.getByRole('button', { name: 'Add to batch' }));
+      }
+      await user.click(panel.getByRole('button', { name: 'Import 2 mock e-Transfers' }));
+
+      expect(await screen.findByText(
+        'Found 2 mock e-Transfer(s) — 2 new; 2 exact payments automatically settled.'
+      )).toBeInTheDocument();
     });
   });
 });
