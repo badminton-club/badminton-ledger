@@ -219,6 +219,16 @@ export async function setClubEtransferIgnoreAboveAmount(clubId: string, amount: 
   });
 }
 
+export const DEFAULT_PLAYER_OVERDUE_DAYS = 3;
+
+/** Persists how many days of unpaid debt mark a player overdue (0 disables it). */
+export async function setClubPlayerOverdueDays(clubId: string, days: number): Promise<void> {
+  return serviceCall('setClubPlayerOverdueDays', async () => {
+    if (!Number.isInteger(days) || days < 0) throw new Error('Overdue days must be a whole number of 0 or more.');
+    await setDoc(clubDoc(clubId), { playerOverdueDays: days }, { merge: true });
+  });
+}
+
 export async function setClubEtransferAutoSettleExactAmounts(
   clubId: string,
   enabled: boolean

@@ -239,6 +239,22 @@ describe('SettingsPage', () => {
     });
   });
 
+  it('loads and saves the player overdue threshold', async () => {
+    const user = userEvent.setup();
+    seedClubMetaDoc(TEST_CLUB_ID, { name: 'Test Club', playerOverdueDays: 7 });
+    renderPage({ role: 'admin' });
+
+    const input = await screen.findByRole('spinbutton', { name: 'Mark debt overdue after (days)' });
+    await waitFor(() => expect(input).toHaveValue(7));
+
+    await user.clear(input);
+    await user.type(input, '0');
+    await user.click(within(input.parentElement as HTMLElement).getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Overdue badge turned off.')).toBeInTheDocument();
+    expect(__getDocData(`clubs/${TEST_CLUB_ID}`)).toMatchObject({ playerOverdueDays: 0 });
+  });
+
   it('loads and saves the e-Transfer import defaults', async () => {
     const user = userEvent.setup();
     seedClubMetaDoc(TEST_CLUB_ID, {
