@@ -90,7 +90,8 @@ export default function DevMockEtransferPanel({
       </Card.Header>
       <Card.Body>
         <p className="small text-muted mb-2">
-          Adds fake autodeposit emails as if a Gmail scan found them. They use the same
+          Records autodeposit e-Transfers on the dev database exactly as if a Gmail scan found
+          them, so approving or auto-settling them creates real transactions here. They use the same
           matching, the auto-settle setting above, and the &ldquo;Ignore amounts over&rdquo;
           limit. Queue several and import them together to test a debt paid in parts.
           Auto-settle needs a sender email (or a saved payer mapping); a blank email is a

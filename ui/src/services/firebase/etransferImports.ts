@@ -81,6 +81,8 @@ export interface EtransferImportResult {
   // Newly found emails skipped entirely (never even recorded as a pending
   // import) because their amount exceeded ignoreAboveAmount.
   ignored: number;
+  // Players whose debt was settled automatically by this import.
+  settledPlayerIds: string[];
 }
 
 /**
@@ -329,16 +331,21 @@ export async function importMockEtransferEmails(
       if (!Number.isFinite(mock.amount) || mock.amount <= 0) {
         throw new Error('Each mock e-Transfer needs an amount above $0.');
       }
-      const id = `mock-${now}-${i}-${Math.random().toString(36).slice(2, 8)}`;
+      // Shaped like a real Gmail autodeposit so it flows through as a real
+      // transaction on the dev database.
+      const id = randomChars('0123456789abcdef', 16);
+      const amount = Math.round(mock.amount * 100) / 100;
+      const senderName = mock.senderName.trim();
       return {
         gmailMessageId: id,
         gmailThreadId: id,
-        subject: `[MOCK] INTERAC e-Transfer: ${mock.senderName.trim()} sent you money`,
-        senderName: mock.senderName.trim(),
+        subject: `Interac e-Transfer: You've received $${amount.toFixed(2)} from ${senderName}`
+          + ' and it has been automatically deposited.',
+        senderName,
         senderEmail: mock.senderEmail?.trim().toLowerCase() || null,
-        amount: Math.round(mock.amount * 100) / 100,
+        amount,
         memo: mock.memo?.trim() || null,
-        referenceNumber: null,
+        referenceNumber: `C1A${randomChars('ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789', 9)}`,
         emailDate: mock.emailDate ?? new Date(now + i),
       };
     });
@@ -346,17 +353,25 @@ export async function importMockEtransferEmails(
   });
 }
 
+function randomChars(alphabet: string, length: number): string {
+  let out = '';
+  for (let i = 0; i < length; i += 1) out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  return out;
+}
+
 async function processFoundEtransferEmails(
   allFound: ParsedEtransferEmail[],
   ignoreAboveAmount: number,
   autoSettleExactAmounts: boolean
 ): Promise<EtransferImportResult> {
-  if (allFound.length === 0) return { found: 0, created: 0, autoSettled: 0, ignored: 0 };
+  if (allFound.length === 0) return { found: 0, created: 0, autoSettled: 0, ignored: 0, settledPlayerIds: [] };
 
   const ignoreAboveCents = toCents(ignoreAboveAmount);
   const parsed = allFound.filter((p) => toCents(p.amount) <= ignoreAboveCents);
   const ignored = allFound.length - parsed.length;
-  if (parsed.length === 0) return { found: allFound.length, created: 0, autoSettled: 0, ignored };
+  if (parsed.length === 0) {
+    return { found: allFound.length, created: 0, autoSettled: 0, ignored, settledPlayerIds: [] };
+  }
 
   // A club's search results are a handful of emails at a time, so checking
   // each message id individually keeps this simple and avoids Firestore's
@@ -376,8 +391,9 @@ async function processFoundEtransferEmails(
   }
 
   let autoSettled = 0;
+  const settledPlayerIds = new Set<string>();
   if (!autoSettleExactAmounts) {
-    return { found: allFound.length, created: toCreate.length, autoSettled, ignored };
+    return { found: allFound.length, created: toCreate.length, autoSettled, ignored, settledPlayerIds: [] };
   }
 
   // Only confidently matched imports (sender email, or an admin-confirmed
@@ -428,6 +444,7 @@ async function processFoundEtransferEmails(
     }
     if (await settleIfExact(matchedPlayer.id, [etransferImport], 'auto-exact-owed')) {
       settledImportIds.add(etransferImport.id);
+      settledPlayerIds.add(matchedPlayer.id);
       autoSettled += 1;
     }
   }
@@ -458,11 +475,18 @@ async function processFoundEtransferEmails(
       if (totalCents !== toCents(player.owed ?? 0)) continue;
       if (await settleIfExact(playerId, playerPending, 'auto-sum-owed')) {
         autoSettled += playerPending.filter((imp) => newImportIds.has(imp.id)).length;
+        settledPlayerIds.add(playerId);
       }
     }
   }
 
-  return { found: allFound.length, created: toCreate.length, autoSettled, ignored };
+  return {
+    found: allFound.length,
+    created: toCreate.length,
+    autoSettled,
+    ignored,
+    settledPlayerIds: [...settledPlayerIds],
+  };
 }
 
 async function createPendingImport(email: ParsedEtransferEmail, players: Player[]): Promise<EtransferImport> {
